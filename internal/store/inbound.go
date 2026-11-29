@@ -15,13 +15,15 @@ import (
 const inboundMessageColumns = `
 	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
-	coalesce(account_suffix, ''), status, coalesce(reason, ''), raw_message, received_at,
+	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''),
+	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), raw_message, received_at,
 	coalesce(matched_payment_intent_id::text, '')`
 
 const inboundMessageSummaryColumns = `
 	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
-	coalesce(account_suffix, ''), status, coalesce(reason, ''), received_at,
+	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''),
+	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), received_at,
 	coalesce(matched_payment_intent_id::text, '')`
 
 func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (IngestResult, error) {
@@ -50,13 +52,14 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		INSERT INTO inbound_messages
 			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
 			 from_address, to_addresses, message_date, amount_cents, account_suffix,
-			 status, reason, raw_message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'UNMATCHED', NULL, $12)
+			 payer_name, account_key, classification, parser_version, status, reason, raw_message)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'UNMATCHED', NULL, $16)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
 		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
 		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
-		input.Payment.AmountCents, input.Payment.AccountSuffix, input.Raw,
+		input.Payment.AmountCents, input.Payment.AccountSuffix, input.Payment.PayerName,
+		input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion, input.Raw,
 	).Scan(&inboundID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		result, err := existingIngestResult(ctx, tx, input.Source, input.MessageID, input.BodyHash)
@@ -73,18 +76,21 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		return IngestResult{}, fmt.Errorf("insert inbound message: %w", err)
 	}
 
-	var accountSuffix string
-	if err := tx.QueryRow(ctx, `SELECT account_suffix FROM tenants WHERE id=$1`, input.TenantID).Scan(&accountSuffix); err != nil {
+	var accountCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM tenant_accounts
+		WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
+		input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
 		return IngestResult{}, err
 	}
-	if accountSuffix != input.Payment.AccountSuffix {
-		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REVIEW', reason='account suffix mismatch' WHERE id=$1`, inboundID); err != nil {
+	if accountCount != 1 {
+		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1`, inboundID); err != nil {
 			return IngestResult{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return IngestResult{}, err
 		}
-		return IngestResult{Status: "REVIEW"}, nil
+		return IngestResult{Status: "REJECTED_FOREIGN_ACCOUNT"}, nil
 	}
 
 	rows, err := tx.Query(ctx, `
@@ -195,12 +201,15 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 	err = tx.QueryRow(ctx, `
 		INSERT INTO inbound_messages
 			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
-			 from_address, to_addresses, status, reason, raw_message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REVIEW', $9, $10)
+			 from_address, to_addresses, payer_name, account_key, classification, parser_version,
+			 status, reason, raw_message)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
 		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
-		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Reason, input.Raw,
+		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses),
+		input.PayerName, input.AccountKey, input.Classification, input.ParserVersion,
+		reviewStatus(input.Status), input.Reason, input.Raw,
 	).Scan(&inboundID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tx.Commit(ctx)
@@ -285,6 +294,15 @@ func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (Inb
 	return message, err == nil, err
 }
 
+func reviewStatus(status string) string {
+	switch status {
+	case "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED":
+		return status
+	default:
+		return "REVIEW"
+	}
+}
+
 func nonNilStrings(values []string) []string {
 	if values == nil {
 		return []string{}
@@ -308,6 +326,10 @@ func scanInboundMessage(row pgx.Row, includeRaw bool) (InboundMessage, error) {
 		&message.MessageDate,
 		&message.AmountCents,
 		&message.AccountSuffix,
+		&message.PayerName,
+		&message.AccountKey,
+		&message.Classification,
+		&message.ParserVersion,
 		&message.Status,
 		&message.Reason,
 	}

@@ -1,23 +1,26 @@
 package inbound
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"net"
 	"net/mail"
 	"regexp"
 	"strings"
 	"time"
 
+	"pagos/internal/domain"
 	pagosmail "pagos/internal/mail"
+	"pagos/internal/observability"
 	"pagos/internal/store"
 )
 
 const (
-	bankDKIMDomain = "notificacionesbancolombia.com"
-	bankSender     = "alertasynotificaciones@notificacionesbancolombia.com"
 	bankSource     = "bancolombia"
+	receivedParser = "bancolombia/recibida-llave/v1"
 )
 
 var ErrUnknownTenant = errors.New("unknown inbound tenant")
@@ -33,23 +36,31 @@ type Service struct {
 	repo     Repository
 	lookup   pagosmail.LookupTXT
 	resolver func(context.Context, string) ([]string, error)
-	parser   pagosmail.Parser
+	parsers  []domain.Parser
+	metrics  *observability.MailMetrics
+	logger   *slog.Logger
 }
 
 func NewService(repo Repository, lookup pagosmail.LookupTXT) *Service {
 	if lookup == nil {
 		lookup = net.LookupTXT
 	}
-	return &Service{repo: repo, lookup: lookup, parser: pagosmail.NewBancolombiaV1()}
+	return &Service{
+		repo:    repo,
+		lookup:  lookup,
+		parsers: []domain.Parser{pagosmail.NewBancolombiaRecibidaLlaveV1(), pagosmail.NewBancolombiaV1()},
+		metrics: observability.NewMailMetrics(),
+		logger:  slog.Default(),
+	}
 }
 
 func NewServiceWithResolver(repo Repository) *Service {
-	return &Service{
-		repo:     repo,
-		resolver: net.DefaultResolver.LookupTXT,
-		parser:   pagosmail.NewBancolombiaV1(),
-	}
+	service := NewService(repo, nil)
+	service.resolver = net.DefaultResolver.LookupTXT
+	return service
 }
+
+func (s *Service) Metrics() *observability.MailMetrics { return s.metrics }
 
 func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error {
 	if len(raw) == 0 || len(raw) > 1<<20 {
@@ -69,83 +80,147 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 			return s.resolver(ctx, name)
 		}
 	}
-	authenticated, authErr := pagosmail.AuthenticateContext(ctx, raw, lookup, bankDKIMDomain, bankSender)
+	observed := pagosmail.ObservedDKIMDomains(raw)
+	authenticated, authErr := pagosmail.AuthenticatePolicyContext(ctx, raw, lookup, effectivePolicies(tenant.MailPolicies))
 	if errors.Is(authErr, pagosmail.ErrTemporaryAuthentication) {
 		return authErr
 	}
-	if authErr == nil {
-		payment, parseErr := s.parser.Parse(authenticated.Message)
-		reason := ""
-		switch {
-		case parseErr != nil:
-			reason = "parser rejected authenticated bank message"
-		case !originalToMatches(authenticated.Message.Header.Get("To"), tenant.RegisteredEmail):
-			reason = "signed To does not match registered tenant email"
-		case payment.AccountSuffix != tenant.AccountSuffix:
-			reason = "destination account suffix does not match tenant"
-		}
-		if reason != "" {
-			return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parseErr, reason))
-		}
-		bodyHash := sha256.Sum256(payment.NormalizedBody)
-		_, err := s.repo.IngestBankMessage(ctx, store.BankMessage{
-			TenantID:      tenant.ID,
-			Source:        bankSource,
-			MessageID:     payment.MessageID,
-			DKIMDomain:    authenticated.Domain,
-			BodyHash:      bodyHash,
-			SignedHeaders: authenticated.SignedHeaders,
-			FromAddress:   bankSender,
-			ToAddresses:   headerAddresses(authenticated.Message.Header.Get("To")),
-			Payment:       payment,
-			Raw:           authenticated.Raw,
-		})
-		return err
+	if errors.Is(authErr, pagosmail.ErrDKIMBodyModified) {
+		s.observe(observed, observability.OutcomeBodyModified, tenant.ID)
+		return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "DKIM_BODY_MODIFIED", "DKIM body hash mismatch; possible Outlook Safe Links modification"))
 	}
-
-	gmailMessage, gmailErr := pagosmail.AuthenticateGmailConfirmationContext(ctx, raw, lookup)
-	if errors.Is(gmailErr, pagosmail.ErrTemporaryAuthentication) {
-		return gmailErr
-	}
-	if gmailErr == nil {
-		body, err := pagosmail.NormalizeBody(gmailMessage)
-		if err == nil {
-			if code, ok := singleGmailCode(string(body)); ok {
-				return s.repo.SaveGmailConfirmation(ctx, tenant.ID, code, time.Now().UTC())
+	if authErr != nil {
+		gmailMessage, gmailErr := pagosmail.AuthenticateGmailConfirmationContext(ctx, raw, lookup)
+		if errors.Is(gmailErr, pagosmail.ErrTemporaryAuthentication) {
+			return gmailErr
+		}
+		if gmailErr == nil {
+			body, err := pagosmail.NormalizeBody(gmailMessage)
+			if err == nil {
+				if code, ok := singleGmailCode(string(body)); ok {
+					s.observe(observed, observability.OutcomeAccepted, tenant.ID)
+					return s.repo.SaveGmailConfirmation(ctx, tenant.ID, code, time.Now().UTC())
+				}
 			}
 		}
+		s.observe(observed, observability.OutcomeRejected, tenant.ID)
+		return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "REJECTED_AUTH", "message is not authenticated by an allowed From/DKIM domain pair"))
 	}
-	return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw))
+	s.observe(observed, observability.OutcomeAccepted, tenant.ID)
+
+	payment, parserVersion, parseErr := s.parse(authenticated.Raw)
+	if parseErr != nil {
+		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "REVIEW", "parser rejected authenticated bank message"))
+	}
+	if payment.Classification == domain.IgnoredTransfer {
+		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "IGNORED", "template is not money received by transfer"))
+	}
+	if !originalToMatches(authenticated.Message.Header.Get("To"), tenant.RegisteredEmail) {
+		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "REVIEW", "signed To does not match registered tenant email"))
+	}
+	if !tenantAccountMatches(tenant, payment.AccountSuffix, payment.AccountKey) {
+		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "REJECTED_FOREIGN_ACCOUNT", "destination account number or key is not registered for tenant"))
+	}
+	bodyHash := sha256.Sum256(payment.NormalizedBody)
+	_, err = s.repo.IngestBankMessage(ctx, store.BankMessage{
+		TenantID:      tenant.ID,
+		Source:        bankSource,
+		ParserVersion: parserVersion,
+		MessageID:     payment.MessageID,
+		DKIMDomain:    authenticated.Domain,
+		BodyHash:      bodyHash,
+		SignedHeaders: authenticated.SignedHeaders,
+		FromAddress:   authenticated.Message.Header.Get("From"),
+		ToAddresses:   headerAddresses(authenticated.Message.Header.Get("To")),
+		Payment:       payment,
+		Raw:           authenticated.Raw,
+	})
+	return err
 }
 
-func bankReview(tenantID string, authenticated *pagosmail.AuthenticatedMessage, payment pagosmail.Payment, parseErr error, reason string) store.ReviewMessage {
+func (s *Service) parse(raw []byte) (domain.ParsedTransfer, string, error) {
+	var lastErr error
+	for _, parser := range s.parsers {
+		msg, err := mail.ReadMessage(bytes.NewReader(raw))
+		if err != nil {
+			return domain.ParsedTransfer{}, "", err
+		}
+		payment, err := parser.Parse(msg)
+		if err == nil {
+			return payment, parser.Version(), nil
+		}
+		lastErr = err
+	}
+	return domain.ParsedTransfer{}, "", lastErr
+}
+
+func effectivePolicies(policies []domain.MailSenderPolicy) []domain.MailSenderPolicy {
+	if len(policies) > 0 {
+		return policies
+	}
+	return []domain.MailSenderPolicy{{FromDomain: "notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"}}
+}
+
+func tenantAccountMatches(tenant store.Tenant, last4, key string) bool {
+	if len(tenant.Accounts) == 0 {
+		return strings.EqualFold(last4, tenant.AccountSuffix)
+	}
+	for _, account := range tenant.Accounts {
+		if account.Bank == "BANCOLOMBIA" && account.Last4 == last4 && strings.EqualFold(account.Key, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) observe(domains []string, outcome observability.Outcome, tenantID string) {
+	if len(domains) == 0 {
+		domains = []string{"unknown"}
+	}
+	for _, domainName := range domains {
+		s.metrics.Observe(domainName, outcome)
+		s.logger.Info("mail authentication result",
+			"tenant_id", tenantID,
+			"outcome", string(outcome),
+			"dkim_domain", domainName,
+		)
+	}
+}
+
+func bankReview(tenantID string, authenticated *pagosmail.AuthenticatedMessage, payment domain.ParsedTransfer, parserVersion, status, reason string) store.ReviewMessage {
 	body := payment.NormalizedBody
-	if parseErr != nil || len(body) == 0 {
+	if len(body) == 0 {
 		body, _ = pagosmail.NormalizeBody(authenticated.Message)
 	}
 	if len(body) == 0 {
 		body = authenticated.Raw
 	}
 	return store.ReviewMessage{
-		TenantID:      tenantID,
-		Source:        bankSource,
-		MessageID:     strings.TrimSpace(authenticated.Message.Header.Get("Message-ID")),
-		DKIMDomain:    authenticated.Domain,
-		BodyHash:      sha256.Sum256(body),
-		SignedHeaders: authenticated.SignedHeaders,
-		FromAddress:   bankSender,
-		ToAddresses:   headerAddresses(authenticated.Message.Header.Get("To")),
-		Reason:        reason,
-		Raw:           authenticated.Raw,
+		TenantID:       tenantID,
+		Source:         bankSource,
+		MessageID:      strings.TrimSpace(authenticated.Message.Header.Get("Message-ID")),
+		DKIMDomain:     authenticated.Domain,
+		BodyHash:       sha256.Sum256(body),
+		SignedHeaders:  authenticated.SignedHeaders,
+		FromAddress:    authenticated.Message.Header.Get("From"),
+		ToAddresses:    headerAddresses(authenticated.Message.Header.Get("To")),
+		PayerName:      payment.PayerName,
+		AccountKey:     payment.AccountKey,
+		Classification: string(payment.Classification),
+		ParserVersion:  parserVersion,
+		Status:         status,
+		Reason:         reason,
+		Raw:            authenticated.Raw,
 	}
 }
 
-func untrustedReview(tenantID string, raw []byte) store.ReviewMessage {
+func untrustedReview(tenantID string, raw []byte, status, reason string) store.ReviewMessage {
 	review := store.ReviewMessage{
 		TenantID: tenantID,
 		Source:   bankSource,
 		BodyHash: sha256.Sum256(raw),
-		Reason:   "message is not authenticated by the trusted bank or Gmail",
+		Status:   status,
+		Reason:   reason,
 		Raw:      raw,
 	}
 	msg, err := mail.ReadMessage(strings.NewReader(string(raw)))

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"pagos/internal/domain"
 	"pagos/internal/mail"
 )
 
@@ -18,6 +19,7 @@ func testBankMessage(tenantID, messageID string, amount int64, date time.Time) B
 	return BankMessage{
 		TenantID:      tenantID,
 		Source:        "bancolombia",
+		ParserVersion: "bancolombia/recibida-llave/v1",
 		MessageID:     messageID,
 		DKIMDomain:    "notificacionesbancolombia.com",
 		BodyHash:      hash,
@@ -27,9 +29,11 @@ func testBankMessage(tenantID, messageID string, amount int64, date time.Time) B
 		Payment: mail.Payment{
 			AmountCents:    amount,
 			AccountSuffix:  "4321",
+			AccountKey:     "3000000000",
 			Date:           date,
 			MessageID:      messageID,
 			NormalizedBody: body,
+			Classification: domain.ReceivedTransfer,
 		},
 		Raw: []byte("From: bank\r\nTo: tenant@example.com\r\n\r\n" + string(body)),
 	}
@@ -231,6 +235,56 @@ func TestIngestBankMessageConcurrentDuplicatesCreateSingleEvent(t *testing.T) {
 	}
 	if paidCount != 1 {
 		t.Fatalf("paid intent count = %d, want 1", paidCount)
+	}
+}
+
+func TestIngestBankMessageRejectsForeignRegisteredAccount(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "1111", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := testBankMessage(tenant.ID, "<foreign-account@example.com>", 100001, time.Now())
+	input.Payment.AccountSuffix = "9999"
+	input.Payment.AccountKey = "3000000000"
+	result, err := store.IngestBankMessage(ctx, input)
+	if err != nil || result.Status != "REJECTED_FOREIGN_ACCOUNT" {
+		t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
+	}
+}
+
+func TestRecordReviewPersistsPhase0Outcome(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "1111", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("ignored body"))
+	review := ReviewMessage{
+		TenantID:       tenant.ID,
+		Source:         "bancolombia",
+		MessageID:      "<ignored@example.com>",
+		BodyHash:       hash,
+		Status:         "IGNORED",
+		Reason:         "not a received transfer",
+		PayerName:      "PAGADOR",
+		AccountKey:     "@ejemplo",
+		Classification: "IGNORED",
+		ParserVersion:  "bancolombia/recibida-llave/v1",
+		Raw:            []byte("ignored raw"),
+	}
+	if err := store.RecordReview(ctx, review); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := store.ListInboundMessages(ctx, tenant.ID, "IGNORED", 10, 0)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("ListInboundMessages() = %+v, %v", messages, err)
+	}
+	got := messages[0]
+	if got.Status != "IGNORED" || got.Classification != "IGNORED" || got.ParserVersion != "bancolombia/recibida-llave/v1" || got.AccountKey != "@ejemplo" || got.PayerName != "PAGADOR" {
+		t.Fatalf("stored review = %+v", got)
 	}
 }
 

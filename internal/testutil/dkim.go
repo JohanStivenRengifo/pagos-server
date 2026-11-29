@@ -25,6 +25,11 @@ type SignedFixture struct {
 
 func SignDKIM(tb TestTB, domain, from, to, date, messageID, subject, body string, headerKeys []string) SignedFixture {
 	tb.Helper()
+	return SignDKIMWithContentType(tb, domain, from, to, date, messageID, subject, body, "text/plain; charset=UTF-8", headerKeys)
+}
+
+func SignDKIMWithContentType(tb TestTB, domain, from, to, date, messageID, subject, body, contentType string, headerKeys []string) SignedFixture {
+	tb.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		tb.Fatalf("generate RSA key: %v", err)
@@ -35,8 +40,8 @@ func SignDKIM(tb TestTB, domain, from, to, date, messageID, subject, body string
 	}
 	txt := "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(publicDER)
 
-	raw := fmt.Sprintf("From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		from, to, date, messageID, subject, body)
+	raw := fmt.Sprintf("From: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: %s\r\nSubject: %s\r\nContent-Type: %s\r\n\r\n%s",
+		from, to, date, messageID, subject, contentType, body)
 	signer, err := dkim.NewSigner(&dkim.SignOptions{
 		Domain:                 domain,
 		Selector:               "test",

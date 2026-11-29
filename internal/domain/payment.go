@@ -43,6 +43,7 @@ type PaymentIntent struct {
 type BankMessage struct {
 	TenantID      string
 	Source        string
+	ParserVersion string
 	MessageID     string
 	DKIMDomain    string
 	BodyHash      [32]byte
@@ -54,17 +55,21 @@ type BankMessage struct {
 }
 
 type ReviewMessage struct {
-	TenantID      string
-	Source        string
-	MessageID     string
-	DKIMDomain    string
-	BodyHash      [32]byte
-	SignedHeaders []string
-	FromAddress   string
-	ToAddresses   []string
-	Reason        string
-	Status        string
-	Raw           []byte
+	TenantID       string
+	Source         string
+	MessageID      string
+	DKIMDomain     string
+	BodyHash       [32]byte
+	SignedHeaders  []string
+	FromAddress    string
+	ToAddresses    []string
+	PayerName      string
+	AccountKey     string
+	Classification string
+	ParserVersion  string
+	Reason         string
+	Status         string
+	Raw            []byte
 }
 
 type IngestResult struct {
