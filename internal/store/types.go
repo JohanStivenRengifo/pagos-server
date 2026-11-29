@@ -21,6 +21,10 @@ var (
 	ErrTenantAccountNotFound       = errors.New("tenant account not found")
 	ErrAccountAlreadyVerified      = errors.New("account is already verified")
 	ErrVerificationChallengeExists = errors.New("an active verification challenge already exists")
+	ErrInvalidWebhook              = domain.ErrInvalidWebhook
+	ErrWebhookNotFound             = domain.ErrWebhookNotFound
+	ErrWebhookNotDeadLetter        = domain.ErrWebhookNotDeadLetter
+	ErrWebhookDeliveryNotFound     = domain.ErrWebhookDeliveryNotFound
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20
@@ -48,3 +52,12 @@ type APIKeyResolution = domain.APIKeyResolution
 type Scope = domain.Scope
 type Role = domain.Role
 type AuditEntry = domain.AuditEntry
+type WebhookEvent = domain.WebhookEvent
+type WebhookEventType = domain.WebhookEventType
+type WebhookEventStatus = domain.WebhookEventStatus
+type NewWebhookEvent = domain.NewWebhookEvent
+type WebhookEndpoint = domain.WebhookEndpoint
+type CreatedWebhookEndpoint = domain.CreatedWebhookEndpoint
+type NewWebhookEndpoint = domain.NewWebhookEndpoint
+type ClaimedWebhookDelivery = domain.ClaimedWebhookDelivery
+type WebhookDeliveryResult = domain.WebhookDeliveryResult

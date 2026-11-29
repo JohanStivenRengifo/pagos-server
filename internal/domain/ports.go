@@ -56,6 +56,24 @@ type AuditRepository interface {
 	ListAudit(ctx context.Context, tenantID string, limit, offset int) ([]AuditEntry, error)
 }
 
+type WebhookRepository interface {
+	CreateWebhookEndpoint(ctx context.Context, input NewWebhookEndpoint) (CreatedWebhookEndpoint, error)
+	ListWebhookEndpoints(ctx context.Context, tenantID string) ([]WebhookEndpoint, error)
+	GetWebhookEndpoint(ctx context.Context, tenantID, endpointID string) (WebhookEndpoint, bool, error)
+	EmitWebhookEvent(ctx context.Context, input NewWebhookEvent) (WebhookEvent, bool, error)
+	ListWebhookEvents(ctx context.Context, tenantID, status string, limit int) ([]WebhookEvent, error)
+	GetWebhookEvent(ctx context.Context, tenantID, eventID string) (WebhookEvent, bool, error)
+	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)
+}
+
+type WebhookWorkerRepository interface {
+	ActiveTenantIDs(ctx context.Context, after string, limit int) ([]string, error)
+	TenantStatus(ctx context.Context, tenantID string) (TenantStatus, bool, error)
+	ClaimWebhookDeliveries(ctx context.Context, tenantID string, now time.Time, lease time.Duration, limit int) ([]ClaimedWebhookDelivery, error)
+	CompleteWebhookDelivery(ctx context.Context, result WebhookDeliveryResult) error
+	ReleaseWebhookDeliveries(ctx context.Context, tenantID string, deliveryIDs []string, nextAttemptAt time.Time) error
+}
+
 type Repository interface {
 	TenantRepository
 	OnboardingRepository
@@ -64,5 +82,6 @@ type Repository interface {
 	GmailConfirmationRepository
 	IdentityRepository
 	AuditRepository
+	WebhookRepository
 	Ping(ctx context.Context) error
 }

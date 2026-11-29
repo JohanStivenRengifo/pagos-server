@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"pagos/internal/domain"
 )
 
@@ -109,16 +109,51 @@ func (s *Store) ExpireTenantIntents(ctx context.Context, tenantID string, now ti
 	})
 }
 
-type intentExecutor interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-}
-
-func expireIntents(ctx context.Context, executor intentExecutor, tenantID string, now time.Time) error {
-	_, err := executor.Exec(ctx, `
+func expireIntents(ctx context.Context, tx pgx.Tx, tenantID string, now time.Time) error {
+	type expiredIntent struct {
+		id        string
+		amount    int64
+		expiresAt time.Time
+	}
+	rows, err := tx.Query(ctx, `
 		UPDATE payment_intents
 		SET status='EXPIRED'
-		WHERE tenant_id=$1 AND status='PENDING' AND grace_until <= $2`, tenantID, now)
-	return err
+		WHERE tenant_id=$1 AND status='PENDING' AND grace_until <= $2
+		RETURNING id::text, expected_amount_cents, expires_at`, tenantID, now)
+	if err != nil {
+		return err
+	}
+	var expired []expiredIntent
+	for rows.Next() {
+		var intent expiredIntent
+		if err := rows.Scan(&intent.id, &intent.amount, &intent.expiresAt); err != nil {
+			rows.Close()
+			return err
+		}
+		expired = append(expired, intent)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, intent := range expired {
+		payload, err := json.Marshal(map[string]any{
+			"payment_intent_id":     intent.id,
+			"expected_amount_cents": intent.amount,
+			"expires_at":            intent.expiresAt,
+		})
+		if err != nil {
+			return err
+		}
+		if _, _, err := enqueueWebhookEventTx(ctx, tx, NewWebhookEvent{
+			TenantID: tenantID, Type: domain.WebhookEventExpired,
+			DedupeKey: "payment_intent:" + intent.id + ":expired", PaymentIntentID: intent.id, Payload: payload,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetPaymentIntent(ctx context.Context, tenantID, id string) (PaymentIntent, bool, error) {

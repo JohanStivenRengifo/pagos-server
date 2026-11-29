@@ -108,6 +108,9 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
 				return err
 			}
+			if err := enqueueInboundWebhookTx(ctx, tx, input.TenantID, inboundID, "REJECTED_FOREIGN_ACCOUNT", "account number or key is not registered for tenant"); err != nil {
+				return err
+			}
 			result = IngestResult{Status: "REJECTED_FOREIGN_ACCOUNT"}
 			return nil
 		}
@@ -123,6 +126,9 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 			}
 			if challengeID == "" {
 				if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='ACCOUNT_UNVERIFIED', reason='account ownership has not been verified' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
+					return err
+				}
+				if err := enqueueInboundWebhookTx(ctx, tx, input.TenantID, inboundID, "ACCOUNT_UNVERIFIED", "account ownership has not been verified"); err != nil {
 					return err
 				}
 				result = IngestResult{Status: "ACCOUNT_UNVERIFIED"}
@@ -189,9 +195,9 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		intentID := intentIDs[0]
 		paidAt := time.Now().UTC()
 		late := paidAt.After(intentExpiries[0]) || input.Payment.Date.After(intentExpiries[0])
-		intentStatus, inboundStatus, eventType := "PAID", "MATCHED", "payment.confirmed"
+		intentStatus, inboundStatus, eventType := "PAID", "MATCHED", domain.WebhookEventMatched
 		if late {
-			intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", "payment.late_matched"
+			intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", domain.WebhookEventLateMatched
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE payment_intents
@@ -215,10 +221,11 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
-			VALUES ($1, $2, $4, $3)
-			ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload, eventType); err != nil {
+		if _, _, err := enqueueWebhookEventTx(ctx, tx, NewWebhookEvent{
+			TenantID: input.TenantID, Type: eventType,
+			DedupeKey:       "payment_intent:" + intentID + ":" + string(eventType),
+			PaymentIntentID: intentID, Payload: payload,
+		}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -274,6 +281,7 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 			input.Status = "TENANT_SUSPENDED"
 			input.Reason = "tenant is suspended"
 		}
+		storedStatus := reviewStatus(input.Status)
 		var inboundID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO inbound_messages
@@ -286,7 +294,7 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
 			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses),
 			input.PayerName, input.AccountKey, input.Classification, input.ParserVersion,
-			reviewStatus(input.Status), input.Reason, input.Raw,
+			storedStatus, input.Reason, input.Raw,
 		).Scan(&inboundID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -302,8 +310,36 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 			return ErrReviewQuotaExceeded
 		}
 		_, err = tx.Exec(ctx, `UPDATE tenants SET review_storage_bytes=review_storage_bytes+$2 WHERE id=$1`, input.TenantID, len(input.Raw))
-		return err
+		if err != nil {
+			return err
+		}
+		return enqueueInboundWebhookTx(ctx, tx, input.TenantID, inboundID, storedStatus, input.Reason)
 	})
+}
+
+func enqueueInboundWebhookTx(ctx context.Context, tx pgx.Tx, tenantID, inboundID, status, reason string) error {
+	var eventType domain.WebhookEventType
+	switch status {
+	case "REVIEW":
+		eventType = domain.WebhookEventReviewRequired
+	case "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED":
+		eventType = domain.WebhookEventInboundRejected
+	default:
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"inbound_message_id": inboundID,
+		"status":             status,
+		"reason":             reason,
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = enqueueWebhookEventTx(ctx, tx, NewWebhookEvent{
+		TenantID: tenantID, Type: eventType, DedupeKey: "inbound:" + inboundID + ":" + string(eventType),
+		InboundMessageID: inboundID, Payload: payload,
+	})
+	return err
 }
 
 var gmailCodePattern = regexp.MustCompile(`^[0-9]{6,12}$`)

@@ -35,6 +35,12 @@ type APIStore interface {
 	RotateAPIKey(ctx context.Context, tenantID, keyID string) (domain.CreatedAPIKey, error)
 	RevokeAPIKey(ctx context.Context, tenantID, keyID string) error
 	ListAudit(ctx context.Context, tenantID string, limit, offset int) ([]domain.AuditEntry, error)
+	CreateWebhookEndpoint(ctx context.Context, input domain.NewWebhookEndpoint) (domain.CreatedWebhookEndpoint, error)
+	ListWebhookEndpoints(ctx context.Context, tenantID string) ([]domain.WebhookEndpoint, error)
+	GetWebhookEndpoint(ctx context.Context, tenantID, endpointID string) (domain.WebhookEndpoint, bool, error)
+	ListWebhookEvents(ctx context.Context, tenantID, status string, limit int) ([]domain.WebhookEvent, error)
+	GetWebhookEvent(ctx context.Context, tenantID, eventID string) (domain.WebhookEvent, bool, error)
+	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)
 }
 
 type Server struct {
@@ -79,5 +85,11 @@ func NewWithVerificationRange(store APIStore, adminToken string, minAmountCents,
 	mux.HandleFunc("POST /v1/memberships", server.tenantAdminOnly(server.createMembership))
 	mux.HandleFunc("GET /v1/memberships", server.tenantAdminOnly(server.listMemberships))
 	mux.HandleFunc("GET /v1/audit", server.tenantAdminOnly(server.listAudit))
+	mux.HandleFunc("POST /v1/webhooks", server.tenantScope(domain.ScopeWebhooksManage, server.createWebhook))
+	mux.HandleFunc("GET /v1/webhooks", server.tenantScope(domain.ScopeWebhooksManage, server.listWebhooks))
+	mux.HandleFunc("GET /v1/webhooks/{id}", server.tenantScope(domain.ScopeWebhooksManage, server.getWebhook))
+	mux.HandleFunc("GET /v1/webhook-events", server.tenantScope(domain.ScopeWebhooksManage, server.listWebhookEvents))
+	mux.HandleFunc("GET /v1/webhook-events/{id}", server.tenantScope(domain.ScopeWebhooksManage, server.getWebhookEvent))
+	mux.HandleFunc("POST /v1/webhook-events/{id}/replay", server.tenantScope(domain.ScopeWebhooksManage, server.replayWebhookEvent))
 	return mux
 }

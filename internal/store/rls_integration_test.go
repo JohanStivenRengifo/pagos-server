@@ -293,12 +293,15 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 	if err != nil || result.Status != "MATCHED" || result.PaymentIntentID != intent.ID {
 		t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
 	}
-	var outboxCount int
-	if err := admin.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE tenant_id=$1`, tenantA.ID).Scan(&outboxCount); err != nil {
+	var matchedEvents, reviewEvents int
+	if err := admin.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE type='payment_intent.matched'),
+		       count(*) FILTER (WHERE type='review_required')
+		FROM outbox_events WHERE tenant_id=$1`, tenantA.ID).Scan(&matchedEvents, &reviewEvents); err != nil {
 		t.Fatalf("count outbox events: %v", err)
 	}
-	if outboxCount != 1 {
-		t.Fatalf("outbox count = %d, want 1", outboxCount)
+	if matchedEvents != 1 || reviewEvents != 1 {
+		t.Fatalf("outbox counts = matched %d, review %d; want 1 each", matchedEvents, reviewEvents)
 	}
 }
 
@@ -434,8 +437,8 @@ func seedRLSTenant(t *testing.T, pool *pgxpool.Pool, name string) rlsFixture {
 		t.Fatalf("create %s Gmail confirmation: %v", name, err)
 	}
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
-		VALUES ($1, $2::uuid, 'payment.confirmed', jsonb_build_object('payment_intent_id', $2::uuid)) RETURNING id`,
+		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload, dedupe_key)
+		VALUES ($1, $2::uuid, 'payment_intent.matched', jsonb_build_object('payment_intent_id', $2::uuid), 'fixture:' || $2::uuid) RETURNING id`,
 		fixture.tenantID, fixture.intentID).Scan(&fixture.outboxID); err != nil {
 		t.Fatalf("create %s outbox event: %v", name, err)
 	}
@@ -464,7 +467,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant schema usage: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant table privileges: %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {

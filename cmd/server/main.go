@@ -12,9 +12,11 @@ import (
 
 	"github.com/emersion/go-smtp"
 	"pagos/internal/config"
+	"pagos/internal/domain"
 	"pagos/internal/httpapi"
 	"pagos/internal/inbound"
 	"pagos/internal/store"
+	webhookworker "pagos/internal/webhook"
 )
 
 func main() {
@@ -42,6 +44,32 @@ func run(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
+	errCh := make(chan error, 3)
+	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{
+		RetryPolicy:  domain.RetryPolicy{MaxAttempts: cfg.WebhookMaxAttempts, InitialBackoff: cfg.WebhookRetryBase, MaxBackoff: cfg.WebhookRetryMax},
+		PollInterval: cfg.WebhookPollInterval,
+		BatchSize:    50,
+		TenantLimit:  100,
+		Lease:        2 * time.Minute,
+	})
+	if err != nil {
+		return err
+	}
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	defer func() {
+		cancelWorker()
+		if err := waitForWorker(workerDone, 5*time.Second); err != nil {
+			log.Printf("webhook worker did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(workerDone)
+		if err := worker.Run(workerCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
+
 	service := inbound.NewServiceWithResolver(repo)
 	smtpServer := smtp.NewServer(inbound.NewBackendWithContext(ctx, tenantResolver{repo: repo}, service))
 	smtpServer.Addr = cfg.SMTPAddr
@@ -61,15 +89,16 @@ func run(ctx context.Context, cfg config.Config) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	errCh := make(chan error, 2)
 	go func() { errCh <- httpServer.ListenAndServe() }()
 	go func() { errCh <- smtpServer.ListenAndServe() }()
 
 	select {
 	case <-ctx.Done():
+		cancelWorker()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
 	case err := <-errCh:
+		cancelWorker()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err
 	}
@@ -79,6 +108,17 @@ type tenantResolver struct{ repo *store.Store }
 
 func (r tenantResolver) ByInboundAddress(ctx context.Context, address string) (store.Tenant, bool, error) {
 	return r.repo.TenantByInboundAddress(ctx, address)
+}
+
+func waitForWorker(done <-chan struct{}, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return context.DeadlineExceeded
+	}
 }
 
 func shutdown(ctx context.Context, httpServer *http.Server, smtpServer *smtp.Server) {

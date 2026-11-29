@@ -14,6 +14,7 @@ Servicio Go que recibe alertas de Bancolombia reenviadas por Gmail, autentica el
 - Rate limit SMTP y cuota de 64 MiB de correos en revisión por tenant.
 - Parser versionado `bancolombia/1`.
 - Dedupe, matching transaccional y outbox en PostgreSQL.
+- Webhooks salientes firmados con HMAC-SHA256, reintentos acotados, dead-letter y replay manual.
 - Captura del código de confirmación de reenvío de Gmail.
 
 ## Requisitos
@@ -34,6 +35,11 @@ $env:SMTP_ADDR = ':25'
 $env:SMTP_DOMAIN = 'in.tudominio.co'
 $env:VERIFICATION_MIN_CENTS = '100'
 $env:VERIFICATION_MAX_CENTS = '9999'
+$env:WEBHOOK_MAX_ATTEMPTS = '5'
+$env:WEBHOOK_RETRY_BASE = '1s'
+$env:WEBHOOK_RETRY_MAX = '1m'
+$env:WEBHOOK_POLL_INTERVAL = '1s'
+$env:WEBHOOK_REQUEST_TIMEOUT = '10s'
 ```
 
 El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
@@ -110,6 +116,11 @@ Content-Type: application/json
 - `GET /v1/gmail-confirmation`
 - `GET /v1/accounts`
 - `POST /v1/accounts/{id}/verification-challenge`
+- `GET|POST /v1/webhooks`
+- `GET /v1/webhooks/{id}`
+- `GET /v1/webhook-events?status=DEAD_LETTER`
+- `GET /v1/webhook-events/{id}`
+- `POST /v1/webhook-events/{id}/replay`
 
 Administración:
 
@@ -154,6 +165,34 @@ La auditoría es append-only y registra actor, tenant, acción, objetivo, IP y u
 diff mínimo. Nunca incluye secretos ni hashes de API keys. El diseño de hashing
 está documentado en `docs/decisions/0001-api-key-hashing.md`.
 
+## Webhooks
+
+La gestión de webhooks exige una API key del tenant con scope `webhooks:manage` o `admin`.
+`POST /v1/webhooks` acepta `url`, un `secret` HMAC de 32–256 bytes y `event_types`
+opcional; una lista vacía recibe todos los eventos. El secret se devuelve **una sola vez**
+como `signing_secret`; los listados, eventos y auditorías nunca lo incluyen.
+
+Eventos emitidos en la misma transacción que el cambio de negocio:
+
+- `payment_intent.matched`
+- `payment_intent.late_matched`
+- `payment_intent.expired`
+- `review_required`
+- `inbound.rejected`
+- `tenant.silent`
+
+Cada solicitud `POST` contiene el sobre `event_id`, `tenant_id`, `type`, `occurred_at` y
+`payload`, junto con las cabeceras `X-Pagos-Event-Id`, `X-Pagos-Timestamp` (Unix seconds) y
+`X-Pagos-Signature` (hex HMAC-SHA256 de `timestamp + "." + raw_body`). El receptor debe
+validar la firma, rechazar timestamps fuera de su ventana y ser idempotente por `event_id`.
+
+El worker reintenta errores de red, HTTP 408/429 y 5xx con backoff exponencial acotado y
+jitter. Los demás 4xx y redirects son permanentes. Tras `WEBHOOK_MAX_ATTEMPTS`, la entrega
+queda `DEAD_LETTER`. `POST /v1/webhook-events/{id}/replay` crea una nueva generación de
+entrega para el mismo `event_id` y audita el actor. Los tenants `SUSPENDED` pausan tanto la
+selección como el envío; el worker enumera tenants activos y vuelve a comprobar el estado
+inmediatamente antes de cada petición HTTP.
+
 ## Configurar Gmail
 
 1. Crea el tenant y copia su `inbound_address`.
@@ -190,11 +229,11 @@ Un tenant `SUSPENDED` recibe `403` en toda la API de tenant. El SMTP acepta el d
 
 La rotación de dirección devuelve un nuevo secreto una sola vez y audita el cambio. Sin `overlap_seconds`, la anterior deja de resolver inmediatamente; un overlap explícito mantiene las anteriores válidas solo durante ese plazo. Los planes y cuotas por defecto son `FREE`, 60 solicitudes por 60 segundos.
 
-Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse. Un tenant puede configurar `grace_window_seconds: 0` explícitamente para desactivar la gracia.
+Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment_intent.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse. Un tenant puede configurar `grace_window_seconds: 0` explícitamente para desactivar la gracia.
 
 El SMTP limita la ingesta a 10 mensajes por minuto por tenant y 30 por minuto por IP. La evidencia `REVIEW` tiene una cuota de 64 MiB por tenant; al superarla, el SMTP responde `552`.
 
-El outbox se escribe en la misma transacción que el cambio a `PAID`. Esta versión no implementa el dispatcher hacia webhook/WhatsApp; esos consumidores pueden leer la tabla `outbox_events`.
+El outbox se escribe en la misma transacción que el cambio de negocio. El worker de `cmd/server` entrega los eventos a webhooks firmados; otros consumidores futuros pueden leer `outbox_events`.
 
 ## Pruebas
 
@@ -216,4 +255,4 @@ go test ./...
 - Probar `bancolombia/1` con una muestra real redactada de la plantilla del banco. El parser es conservador y no reconoce formatos no etiquetados.
 - Definir e implementar retención/eliminación de correos originales. Esta versión no borra correos automáticamente.
 - Terminar TLS en un proxy inverso para HTTP y configurar MX/PTR/firewall para SMTP.
-- Añadir el flujo de resolución manual y los consumidores del outbox.
+- Añadir el flujo de resolución manual de revisiones.

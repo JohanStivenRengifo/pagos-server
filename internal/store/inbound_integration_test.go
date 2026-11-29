@@ -67,7 +67,7 @@ func TestIngestBankMessageMatchesAndCreatesOneOutboxEvent(t *testing.T) {
 
 	var payload []byte
 	var count int
-	if err := store.pool.QueryRow(ctx, `SELECT count(*), min(payload::text) FROM outbox_events WHERE payment_intent_id=$1 AND type='payment.confirmed'`, intent.ID).Scan(&count, &payload); err != nil {
+	if err := store.pool.QueryRow(ctx, `SELECT count(*), min(payload::text) FROM outbox_events WHERE payment_intent_id=$1 AND type='payment_intent.matched'`, intent.ID).Scan(&count, &payload); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -135,7 +135,7 @@ func TestIngestBankMessageLateMatchesWithinGrace(t *testing.T) {
 		t.Fatalf("late intent = %+v, %v", got, err)
 	}
 	var count int
-	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE payment_intent_id=$1 AND type='payment.late_matched'`, intent.ID).Scan(&count); err != nil {
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE payment_intent_id=$1 AND type='payment_intent.late_matched'`, intent.ID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
