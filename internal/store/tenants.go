@@ -5,24 +5,72 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const (
+	defaultIntentTTLSeconds = int64(1800)
+	defaultGraceSeconds     = int64(3600)
+)
+
+func defaultMailPolicies() []MailSenderPolicy {
+	return []MailSenderPolicy{
+		{FromDomain: "notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"},
+		{FromDomain: "an.notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"},
+		{FromDomain: "ayn.notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"},
+	}
+}
+
 func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenant, error) {
 	email, err := canonicalEmail(input.RegisteredEmail)
 	if err != nil {
-		return CreatedTenant{}, err
+		return CreatedTenant{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	if len(input.AccountSuffix) != 4 || !onlyDigits(input.AccountSuffix) {
-		return CreatedTenant{}, errors.New("account suffix must contain exactly four digits")
+		return CreatedTenant{}, fmt.Errorf("%w: account suffix must contain exactly four digits", ErrInvalidInput)
 	}
-	domain, err := canonicalDomain(input.InboundDomain)
+	accountKey := strings.ToLower(strings.TrimSpace(input.AccountKey))
+	if accountKey == "" {
+		return CreatedTenant{}, fmt.Errorf("%w: account key is required", ErrInvalidInput)
+	}
+	domainName, err := canonicalDomain(input.InboundDomain)
+	if err != nil {
+		return CreatedTenant{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	provider := strings.ToUpper(strings.TrimSpace(input.EmailProvider))
+	if provider == "" {
+		provider = "GMAIL"
+	}
+	if provider != "GMAIL" && provider != "OUTLOOK" && provider != "OTHER" {
+		return CreatedTenant{}, fmt.Errorf("%w: unsupported email provider", ErrInvalidInput)
+	}
+	ttlSeconds := input.IntentTTLSeconds
+	if ttlSeconds == 0 {
+		ttlSeconds = defaultIntentTTLSeconds
+	}
+	if ttlSeconds < 1 || ttlSeconds > 7*24*60*60 {
+		return CreatedTenant{}, fmt.Errorf("%w: intent TTL is out of range", ErrInvalidInput)
+	}
+	graceSeconds := input.GraceWindowSeconds
+	if graceSeconds == 0 {
+		graceSeconds = defaultGraceSeconds
+	}
+	if graceSeconds < 0 || graceSeconds > 30*24*60*60 {
+		return CreatedTenant{}, fmt.Errorf("%w: grace window is out of range", ErrInvalidInput)
+	}
+	policies, err := canonicalMailPolicies(input.MailPolicies)
+	if err != nil {
+		return CreatedTenant{}, err
+	}
+	policyJSON, err := json.Marshal(policies)
 	if err != nil {
 		return CreatedTenant{}, err
 	}
@@ -37,13 +85,23 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	inboundHash := sha256.Sum256([]byte(inboundToken))
 	apiHash := sha256.Sum256([]byte(apiKey))
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return CreatedTenant{}, err
+	}
+	defer tx.Rollback(ctx)
 	var tenant Tenant
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO tenants (registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, registered_email, account_suffix`,
-		email, input.AccountSuffix, inboundHash[:], apiHash[:], domain,
-	).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix)
+	err = tx.QueryRow(ctx, `
+		INSERT INTO tenants
+			(registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain,
+			 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, registered_email, account_suffix, intent_ttl_seconds,
+			grace_window_seconds, email_provider, mail_policies`,
+		email, input.AccountSuffix, inboundHash[:], apiHash[:], domainName,
+		ttlSeconds, graceSeconds, provider, policyJSON,
+	).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
+		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_tenants_registered_email" {
@@ -51,9 +109,20 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 		}
 		return CreatedTenant{}, fmt.Errorf("create tenant: %w", err)
 	}
+	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
+	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+		VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey); err != nil {
+		return CreatedTenant{}, err
+	}
+	tenant.Accounts = []TenantAccount{{TenantID: tenant.ID, Bank: "BANCOLOMBIA", Last4: input.AccountSuffix, Key: accountKey}}
+	if err := tx.Commit(ctx); err != nil {
+		return CreatedTenant{}, err
+	}
 	return CreatedTenant{
 		Tenant:         tenant,
-		InboundAddress: "t_" + inboundToken + "@" + domain,
+		InboundAddress: "t_" + inboundToken + "@" + domainName,
 		APIKey:         apiKey,
 	}, nil
 }
@@ -67,7 +136,8 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	token := strings.TrimPrefix(address[:at], "t_")
 	hash := sha256.Sum256([]byte(token))
 	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix
+		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
+			grace_window_seconds, email_provider, mail_policies
 		FROM tenants
 		WHERE inbound_token_hash=$1 AND inbound_domain=$2`, hash[:], address[at+1:])
 	if errors.Is(err, errNoTenant) {
@@ -78,7 +148,8 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 
 func (s *Store) TenantByID(ctx context.Context, id string) (Tenant, bool, error) {
 	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix
+		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
+			grace_window_seconds, email_provider, mail_policies
 		FROM tenants
 		WHERE id=$1`, id)
 	if errors.Is(err, errNoTenant) {
@@ -93,7 +164,8 @@ func (s *Store) TenantByAPIKey(ctx context.Context, key string) (Tenant, bool, e
 	}
 	hash := sha256.Sum256([]byte(key))
 	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix
+		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
+			grace_window_seconds, email_provider, mail_policies
 		FROM tenants
 		WHERE api_key_hash=$1`, hash[:])
 	if errors.Is(err, errNoTenant) {
@@ -102,15 +174,82 @@ func (s *Store) TenantByAPIKey(ctx context.Context, key string) (Tenant, bool, e
 	return tenant, err == nil, err
 }
 
+func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies []MailSenderPolicy) error {
+	canonical, err := canonicalMailPolicies(policies)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(canonical)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE tenants SET mail_policies=$2 WHERE id=$1`, tenantID, raw)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errNoTenant
+	}
+	return nil
+}
+
 var errNoTenant = errors.New("tenant not found")
 
 func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant, error) {
 	var tenant Tenant
-	err := s.pool.QueryRow(ctx, query, args...).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix)
+	var ttlSeconds, graceSeconds int64
+	err := s.pool.QueryRow(ctx, query, args...).Scan(
+		&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
+		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, errNoTenant
 	}
-	return tenant, err
+	if err != nil {
+		return Tenant{}, err
+	}
+	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
+	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, tenant_id, bank, acct_last4, account_key
+		FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenant.ID)
+	if err != nil {
+		return Tenant{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var account TenantAccount
+		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key); err != nil {
+			return Tenant{}, err
+		}
+		tenant.Accounts = append(tenant.Accounts, account)
+	}
+	return tenant, rows.Err()
+}
+
+func canonicalMailPolicies(policies []MailSenderPolicy) ([]MailSenderPolicy, error) {
+	if len(policies) == 0 {
+		return defaultMailPolicies(), nil
+	}
+	seen := make(map[string]bool)
+	result := make([]MailSenderPolicy, 0, len(policies))
+	for _, policy := range policies {
+		fromDomain, err := canonicalDomain(policy.FromDomain)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid From domain", ErrInvalidInput)
+		}
+		dkimDomain, err := canonicalDomain(policy.DKIMDomain)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid DKIM domain", ErrInvalidInput)
+		}
+		key := fromDomain + "\x00" + dkimDomain
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, MailSenderPolicy{FromDomain: fromDomain, DKIMDomain: dkimDomain})
+	}
+	return result, nil
 }
 
 func canonicalEmail(value string) (string, error) {
@@ -125,15 +264,15 @@ func canonicalEmail(value string) (string, error) {
 func canonicalDomain(value string) (string, error) {
 	domain := strings.ToLower(strings.TrimSpace(value))
 	if domain == "" || len(domain) > 253 || strings.ContainsAny(domain, "@/ \t\r\n") {
-		return "", errors.New("invalid inbound domain")
+		return "", errors.New("invalid domain")
 	}
 	for _, label := range strings.Split(domain, ".") {
 		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return "", errors.New("invalid inbound domain")
+			return "", errors.New("invalid domain")
 		}
 		for _, r := range label {
 			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return "", errors.New("invalid inbound domain")
+				return "", errors.New("invalid domain")
 			}
 		}
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 const paymentIntentColumns = `
-	id, tenant_id, expected_amount_cents, status, created_at, expires_at, paid_at,
+	id, tenant_id, expected_amount_cents, status, created_at, expires_at, grace_until, paid_at,
 	coalesce(matched_message_id::text, '')`
 
 func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (PaymentIntent, error) {
@@ -24,12 +24,25 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 	if baseAmountCents <= 0 {
 		return PaymentIntent{}, errors.New("base amount must be positive")
 	}
+	if ttl < 0 {
+		return PaymentIntent{}, errors.New("ttl must not be negative")
+	}
+	var tenantTTLSeconds, tenantGraceSeconds int64
+	if err := s.pool.QueryRow(ctx, `SELECT intent_ttl_seconds, grace_window_seconds FROM tenants WHERE id=$1`, tenantID).Scan(&tenantTTLSeconds, &tenantGraceSeconds); err != nil {
+		return PaymentIntent{}, err
+	}
+	tenantTTL := time.Duration(tenantTTLSeconds) * time.Second
+	if ttl == 0 {
+		ttl = tenantTTL
+	}
 	if ttl <= 0 {
 		return PaymentIntent{}, errors.New("ttl must be positive")
 	}
+	graceWindow := time.Duration(tenantGraceSeconds) * time.Second
 	requestHash := sha256.Sum256([]byte(strconv.FormatInt(baseAmountCents, 10) + "\n" + ttl.String()))
 	now := time.Now().UTC()
 	expiresAt := now.Add(ttl)
+	graceUntil := expiresAt.Add(graceWindow)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -48,12 +61,12 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 		var intent PaymentIntent
 		err := tx.QueryRow(ctx, `
 			INSERT INTO payment_intents
-				(tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at)
-			VALUES ($1, $2, $3, $4, $5)
+				(tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at, grace_until)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT DO NOTHING
 			RETURNING `+paymentIntentColumns,
-			tenantID, candidate, idempotencyKey, requestHash[:], expiresAt,
-		).Scan(intent.scanDestinations()...)
+			tenantID, candidate, idempotencyKey, requestHash[:], expiresAt, graceUntil,
+		).Scan(paymentIntentDestinations(&intent)...)
 		if err == nil {
 			if err := tx.Commit(ctx); err != nil {
 				return PaymentIntent{}, err
@@ -103,7 +116,7 @@ func expireIntents(ctx context.Context, executor intentExecutor, tenantID string
 	_, err := executor.Exec(ctx, `
 		UPDATE payment_intents
 		SET status='EXPIRED'
-		WHERE tenant_id=$1 AND status='PENDING' AND expires_at <= $2`, tenantID, now)
+		WHERE tenant_id=$1 AND status='PENDING' AND grace_until <= $2`, tenantID, now)
 	return err
 }
 
@@ -149,11 +162,11 @@ func (s *Store) ListPaymentIntents(ctx context.Context, tenantID string, limit, 
 
 func scanPaymentIntent(row pgx.Row) (PaymentIntent, error) {
 	var intent PaymentIntent
-	err := row.Scan(intent.scanDestinations()...)
+	err := row.Scan(paymentIntentDestinations(&intent)...)
 	return intent, err
 }
 
-func (intent *PaymentIntent) scanDestinations() []any {
+func paymentIntentDestinations(intent *PaymentIntent) []any {
 	return []any{
 		&intent.ID,
 		&intent.TenantID,
@@ -161,6 +174,7 @@ func (intent *PaymentIntent) scanDestinations() []any {
 		&intent.Status,
 		&intent.CreatedAt,
 		&intent.ExpiresAt,
+		&intent.GraceUntil,
 		&intent.PaidAt,
 		&intent.MatchedMessageID,
 	}

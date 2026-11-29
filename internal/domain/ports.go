@@ -1,0 +1,40 @@
+package domain
+
+import (
+	"context"
+	"time"
+)
+
+type TenantRepository interface {
+	TenantByID(ctx context.Context, id string) (Tenant, bool, error)
+	TenantByAPIKey(ctx context.Context, key string) (Tenant, bool, error)
+	TenantByInboundAddress(ctx context.Context, address string) (Tenant, bool, error)
+	CreateTenant(ctx context.Context, input NewTenant) (CreatedTenant, error)
+	UpdateMailPolicy(ctx context.Context, tenantID string, policies []MailSenderPolicy) error
+}
+
+type PaymentRepository interface {
+	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (PaymentIntent, error)
+	GetPaymentIntent(ctx context.Context, tenantID, id string) (PaymentIntent, bool, error)
+	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]PaymentIntent, error)
+}
+
+type InboundRepository interface {
+	IngestBankMessage(ctx context.Context, input BankMessage) (IngestResult, error)
+	RecordReview(ctx context.Context, input ReviewMessage) error
+	GetInboundMessage(ctx context.Context, tenantID, id string) (InboundMessage, bool, error)
+	ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]InboundMessage, error)
+}
+
+type GmailConfirmationRepository interface {
+	SaveGmailConfirmation(ctx context.Context, tenantID, code string, receivedAt time.Time) error
+	LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error)
+}
+
+type Repository interface {
+	TenantRepository
+	PaymentRepository
+	InboundRepository
+	GmailConfirmationRepository
+	Ping(ctx context.Context) error
+}

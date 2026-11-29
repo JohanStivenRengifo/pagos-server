@@ -28,6 +28,7 @@ func TestCreateTenantStoresOnlySecretHashes(t *testing.T) {
 	created, err := store.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "Tenant@Example.com",
 		AccountSuffix:   "4321",
+		AccountKey:      "3000000000",
 		InboundDomain:   "in.example.com",
 	})
 	if err != nil {
@@ -76,7 +77,7 @@ func TestCreateTenantStoresOnlySecretHashes(t *testing.T) {
 func TestCreatePaymentIntentAllocatesUniqueAmountsIdempotently(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,22 +108,22 @@ func TestCreatePaymentIntentAllocatesUniqueAmountsIdempotently(t *testing.T) {
 func TestCreatePaymentIntentRejectsInvalidInput(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "zero", 0, time.Hour); err == nil {
 		t.Fatal("CreatePaymentIntent() accepted zero amount")
 	}
-	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "ttl", 100000, 0); err == nil {
-		t.Fatal("CreatePaymentIntent() accepted zero TTL")
+	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "ttl", 100000, -1); err == nil {
+		t.Fatal("CreatePaymentIntent() accepted negative TTL")
 	}
 }
 
 func TestExpiredIntentReleasesAmount(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com", GraceWindowSeconds: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestExpiredIntentReleasesAmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(15 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	second, err := store.CreatePaymentIntent(ctx, tenant.ID, "next", 100000, time.Hour)
 	if err != nil {
 		t.Fatalf("CreatePaymentIntent() after expiry error = %v", err)
@@ -147,7 +148,7 @@ func TestExpiredIntentReleasesAmount(t *testing.T) {
 func TestCreatePaymentIntentExhausts99Candidates(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

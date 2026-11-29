@@ -38,7 +38,7 @@ func testBankMessage(tenantID, messageID string, amount int64, date time.Time) B
 func TestIngestBankMessageMatchesAndCreatesOneOutboxEvent(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestIngestBankMessageMatchesAndCreatesOneOutboxEvent(t *testing.T) {
 func TestIngestBankMessageMatchesWithinCreationSecond(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestIngestBankMessageMatchesWithinCreationSecond(t *testing.T) {
 func TestIngestBankMessageDeduplicatesByMessageIDAndBody(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestIngestBankMessageLeavesNoMatchOrStaleMailUnmatched(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newTestStore(t)
 			ctx := context.Background()
-			tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+			tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,7 +174,7 @@ func TestIngestBankMessageLeavesNoMatchOrStaleMailUnmatched(t *testing.T) {
 func TestIngestBankMessageConcurrentDuplicatesCreateSingleEvent(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestIngestBankMessageConcurrentDuplicatesCreateSingleEvent(t *testing.T) {
 func TestRecordReviewDeduplicates(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestRecordReviewDeduplicates(t *testing.T) {
 func TestRecordReviewEnforcesTenantStorageQuota(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{"tenant@example.com", "4321", "in.example.com"})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +299,11 @@ func TestRecordReviewEnforcesTenantStorageQuota(t *testing.T) {
 func TestGmailConfirmationIsTenantScopedAndExpires(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenantA, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	tenantA, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tenantB, err := store.CreateTenant(ctx, NewTenant{"b@example.com", "9876", "in.example.com"})
+	tenantB, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "b@example.com", AccountSuffix: "9876", AccountKey: "@ejemplo9876", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +326,8 @@ func TestGmailConfirmationIsTenantScopedAndExpires(t *testing.T) {
 func TestInboundQueriesAreTenantScoped(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenantA, _ := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
-	tenantB, _ := store.CreateTenant(ctx, NewTenant{"b@example.com", "9876", "in.example.com"})
+	tenantA, _ := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	tenantB, _ := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "b@example.com", AccountSuffix: "9876", AccountKey: "@ejemplo9876", InboundDomain: "in.example.com"})
 	for _, tenantID := range []string{tenantA.ID, tenantB.ID} {
 		hash := sha256.Sum256([]byte(tenantID))
 		if err := store.RecordReview(ctx, ReviewMessage{TenantID: tenantID, Source: "bancolombia", BodyHash: hash, Reason: "review", Raw: []byte(tenantID)}); err != nil {
@@ -346,7 +346,7 @@ func TestInboundQueriesAreTenantScoped(t *testing.T) {
 func TestTenantByID(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	created, err := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
+	created, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,8 +362,8 @@ func TestTenantByID(t *testing.T) {
 func TestGetPaymentIntentIsTenantScoped(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenantA, _ := store.CreateTenant(ctx, NewTenant{"a@example.com", "4321", "in.example.com"})
-	tenantB, _ := store.CreateTenant(ctx, NewTenant{"b@example.com", "9876", "in.example.com"})
+	tenantA, _ := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	tenantB, _ := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "b@example.com", AccountSuffix: "9876", AccountKey: "@ejemplo9876", InboundDomain: "in.example.com"})
 	intent, err := store.CreatePaymentIntent(ctx, tenantA.ID, "order", 100000, time.Hour)
 	if err != nil {
 		t.Fatal(err)

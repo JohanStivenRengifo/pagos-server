@@ -46,8 +46,8 @@ func TestMigrateIsRepeatable(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("migration count = %d, want 2", count)
+	if count != 3 {
+		t.Fatalf("migration count = %d, want 3", count)
 	}
 }
 
@@ -74,8 +74,8 @@ func TestPendingAmountUniqueIndexIsTenantScoped(t *testing.T) {
 
 	insertIntent := func(tenantID, key string) error {
 		_, err := pool.Exec(ctx, `
-			INSERT INTO payment_intents (tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at)
-			VALUES ($1, 100001, $2, sha256(convert_to($2, 'UTF8')), now() + interval '1 hour')`, tenantID, key)
+			INSERT INTO payment_intents (tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at, grace_until)
+			VALUES ($1, 100001, $2, sha256(convert_to($2, 'UTF8')), now() + interval '1 hour', now() + interval '2 hours')`, tenantID, key)
 		return err
 	}
 

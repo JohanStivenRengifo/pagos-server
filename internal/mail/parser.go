@@ -8,21 +8,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+
+	"pagos/internal/domain"
 )
 
-type Payment struct {
-	AmountCents    int64
-	AccountSuffix  string
-	Date           time.Time
-	MessageID      string
-	NormalizedBody []byte
-}
+type Payment = domain.ParsedTransfer
 
-type Parser interface {
-	Version() string
-	Parse(msg *mail.Message) (Payment, error)
-}
+type Parser = domain.Parser
 
 type bancolombiaV1 struct{}
 
