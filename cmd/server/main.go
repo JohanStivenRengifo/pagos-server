@@ -51,7 +51,7 @@ func run(ctx context.Context, cfg config.Config) error {
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.New(repo, cfg.AdminToken),
+		Handler:           httpapi.New(repo, cfg.AdminToken, service.Metrics()),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

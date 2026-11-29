@@ -78,7 +78,7 @@ func collectOriginals(header mail.Header, body io.Reader, originals *[][]byte) {
 
 func readOriginal(r io.Reader, transferEncoding string) ([]byte, error) {
 	var reader io.Reader = r
-	switch transferEncoding {
+	switch strings.ToLower(strings.TrimSpace(transferEncoding)) {
 	case "base64":
 		reader = base64.NewDecoder(base64.StdEncoding, r)
 	case "quoted-printable":

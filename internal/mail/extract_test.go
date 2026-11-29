@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"mime/multipart"
 	"testing"
@@ -98,6 +99,26 @@ func TestExtractOriginalsBoundsNestedMessages(t *testing.T) {
 	}
 	if len(originals) > 4 {
 		t.Fatalf("got %d originals, want at most direct + 3 nested", len(originals))
+	}
+}
+
+func TestExtractOriginalsDecodesCaseInsensitiveBase64(t *testing.T) {
+	fixture := bankFixture(t, []string{"from", "to", "date", "message-id"})
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreatePart(textprotoMIMEHeader("message/rfc822", "Base64", "original"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte(base64.StdEncoding.EncodeToString(fixture.Raw))); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := []byte("From: tenant@gmail.com\r\nTo: t_secret@in.example.com\r\nSubject: Fwd\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=" + writer.Boundary() + "\r\n\r\n" + body.String())
+	if _, err := Authenticate(wrapper, fixture.LookupTXT, bankDomain, bankFrom); err != nil {
+		t.Fatalf("Authenticate(wrapper) error = %v", err)
 	}
 }
 

@@ -193,7 +193,7 @@ func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies 
 	return nil
 }
 
-var errNoTenant = errors.New("tenant not found")
+var errNoTenant = ErrTenantNotFound
 
 func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant, error) {
 	var tenant Tenant

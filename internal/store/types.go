@@ -12,6 +12,7 @@ var (
 	ErrEmailExists         = errors.New("registered email already exists")
 	ErrReviewQuotaExceeded = errors.New("tenant review storage quota exceeded")
 	ErrInvalidInput        = errors.New("invalid input")
+	ErrTenantNotFound      = errors.New("tenant not found")
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20

@@ -93,7 +93,7 @@ func extractBodyText(header mail.Header, body io.Reader) (string, error) {
 
 func readBodyBytes(r io.Reader, transferEncoding string) ([]byte, error) {
 	var reader io.Reader = r
-	switch strings.ToLower(transferEncoding) {
+	switch strings.ToLower(strings.TrimSpace(transferEncoding)) {
 	case "base64":
 		reader = base64.NewDecoder(base64.StdEncoding, r)
 	case "quoted-printable":

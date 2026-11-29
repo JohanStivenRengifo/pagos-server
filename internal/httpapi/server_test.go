@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"pagos/internal/observability"
 	"pagos/internal/store"
 )
 
@@ -24,22 +25,26 @@ type fakeStore struct {
 	inbound          map[string]store.InboundMessage
 	gmailCode        string
 	gmailOK          bool
+	mailPolicies     map[string][]store.MailSenderPolicy
+	metrics          *observability.MailMetrics
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		tenants: map[string]store.Tenant{
-			"key-a": {ID: "tenant-a", RegisteredEmail: "a@example.com", AccountSuffix: "4321"},
-			"key-b": {ID: "tenant-b", RegisteredEmail: "b@example.com", AccountSuffix: "9876"},
+			"key-a": {ID: "11111111-1111-4111-8111-111111111111", RegisteredEmail: "a@example.com", AccountSuffix: "4321"},
+			"key-b": {ID: "22222222-2222-4222-8222-222222222222", RegisteredEmail: "b@example.com", AccountSuffix: "9876"},
 		},
 		intents: map[string]store.PaymentIntent{
-			"intent-a": {ID: "intent-a", TenantID: "tenant-a", ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)},
+			"33333333-3333-4333-8333-333333333333": {ID: "33333333-3333-4333-8333-333333333333", TenantID: "11111111-1111-4111-8111-111111111111", ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)},
 		},
 		inbound: map[string]store.InboundMessage{
-			"message-a": {ID: "message-a", TenantID: "tenant-a", Source: "bancolombia", Status: "REVIEW", RawMessage: []byte("raw-a"), ReceivedAt: time.Now()},
+			"44444444-4444-4444-8444-444444444444": {ID: "44444444-4444-4444-8444-444444444444", TenantID: "11111111-1111-4111-8111-111111111111", Source: "bancolombia", Status: "REVIEW", RawMessage: []byte("raw-a"), ReceivedAt: time.Now()},
 		},
-		gmailCode: "12345678",
-		gmailOK:   true,
+		gmailCode:    "12345678",
+		gmailOK:      true,
+		mailPolicies: make(map[string][]store.MailSenderPolicy),
+		metrics:      observability.NewMailMetrics(),
 	}
 }
 
@@ -51,8 +56,16 @@ func (f *fakeStore) TenantByAPIKey(_ context.Context, key string) (store.Tenant,
 }
 
 func (f *fakeStore) CreateTenant(_ context.Context, input store.NewTenant) (store.CreatedTenant, error) {
-	f.created = store.CreatedTenant{Tenant: store.Tenant{ID: "tenant-new", RegisteredEmail: input.RegisteredEmail, AccountSuffix: input.AccountSuffix}, InboundAddress: "t_secret@in.example.com", APIKey: "new-key"}
+	if input.InboundDomain == "bad_domain" {
+		return store.CreatedTenant{}, store.ErrInvalidInput
+	}
+	f.created = store.CreatedTenant{Tenant: store.Tenant{ID: "tenant-new", RegisteredEmail: input.RegisteredEmail, AccountSuffix: input.AccountSuffix, EmailProvider: input.EmailProvider}, InboundAddress: "t_secret@in.example.com", APIKey: "new-key"}
 	return f.created, f.createErr
+}
+
+func (f *fakeStore) UpdateMailPolicy(_ context.Context, tenantID string, policies []store.MailSenderPolicy) error {
+	f.mailPolicies[tenantID] = policies
+	return nil
 }
 
 func (f *fakeStore) CreatePaymentIntent(_ context.Context, tenantID, _ string, _ int64, _ time.Duration) (store.PaymentIntent, error) {
@@ -100,7 +113,7 @@ func (f *fakeStore) ListInboundMessages(_ context.Context, tenantID, _ string, _
 }
 
 func (f *fakeStore) LatestGmailConfirmation(_ context.Context, tenantID string, _ time.Time) (string, bool, error) {
-	return f.gmailCode, f.gmailOK && tenantID == "tenant-a", nil
+	return f.gmailCode, f.gmailOK && tenantID == "11111111-1111-4111-8111-111111111111", nil
 }
 
 func request(t *testing.T, handler http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
@@ -131,7 +144,7 @@ func TestAdminCreationRequiresAdminToken(t *testing.T) {
 	fake := newFakeStore()
 	admin := "admin-token-1234567890123456789012"
 	handler := New(fake, admin)
-	body := `{"registered_email":"new@example.com","account_suffix":"4321","inbound_domain":"in.example.com"}`
+	body := `{"registered_email":"new@example.com","account_suffix":"4321","account_key":"3000000000","inbound_domain":"in.example.com"}`
 	if got := request(t, handler, http.MethodPost, "/v1/admin/tenants", "", body).Code; got != http.StatusUnauthorized {
 		t.Fatalf("missing admin token status = %d", got)
 	}
@@ -179,7 +192,7 @@ func TestCreatePaymentIntentRequiresIdempotencyKey(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusCreated || fake.lastIntentTenant != "tenant-a" {
+	if response.Code != http.StatusCreated || fake.lastIntentTenant != "11111111-1111-4111-8111-111111111111" {
 		t.Fatalf("create intent status=%d tenant=%q body=%s", response.Code, fake.lastIntentTenant, response.Body.String())
 	}
 }
@@ -201,13 +214,13 @@ func TestCreatePaymentIntentMapsExhaustionToConflict(t *testing.T) {
 
 func TestTenantCannotReadAnotherTenantsRecords(t *testing.T) {
 	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
-	if got := request(t, handler, http.MethodGet, "/v1/payment-intents/intent-a", "key-b", "").Code; got != http.StatusNotFound {
+	if got := request(t, handler, http.MethodGet, "/v1/payment-intents/33333333-3333-4333-8333-333333333333", "key-b", "").Code; got != http.StatusNotFound {
 		t.Fatalf("cross-tenant intent status = %d", got)
 	}
-	if got := request(t, handler, http.MethodGet, "/v1/inbound-messages/message-a", "key-b", "").Code; got != http.StatusNotFound {
+	if got := request(t, handler, http.MethodGet, "/v1/inbound-messages/44444444-4444-4444-8444-444444444444", "key-b", "").Code; got != http.StatusNotFound {
 		t.Fatalf("cross-tenant message status = %d", got)
 	}
-	if got := request(t, handler, http.MethodGet, "/v1/payment-intents/intent-a", "key-a", "").Code; got != http.StatusOK {
+	if got := request(t, handler, http.MethodGet, "/v1/payment-intents/33333333-3333-4333-8333-333333333333", "key-a", "").Code; got != http.StatusOK {
 		t.Fatalf("own intent status = %d", got)
 	}
 }
@@ -221,7 +234,7 @@ func TestInboundListOmitsRawEmailButDetailIncludesIt(t *testing.T) {
 	if strings.Contains(list.Body.String(), "raw_message") || strings.Contains(list.Body.String(), "cmF3LWE") {
 		t.Fatalf("list response contains raw email: %s", list.Body.String())
 	}
-	detail := request(t, handler, http.MethodGet, "/v1/inbound-messages/message-a", "key-a", "")
+	detail := request(t, handler, http.MethodGet, "/v1/inbound-messages/44444444-4444-4444-8444-444444444444", "key-a", "")
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), "raw_message") || !strings.Contains(detail.Body.String(), "cmF3LWE") {
 		t.Fatalf("detail response missing raw email: status=%d body=%s", detail.Code, detail.Body.String())
 	}
@@ -234,6 +247,72 @@ func TestGmailConfirmationIsTenantScoped(t *testing.T) {
 	}
 	if got := request(t, handler, http.MethodGet, "/v1/gmail-confirmation", "key-b", "").Code; got != http.StatusNotFound {
 		t.Fatalf("other tenant Gmail code status = %d", got)
+	}
+}
+
+func TestSensitiveResponsesDisableCaching(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	response := request(t, handler, http.MethodGet, "/v1/payment-intents/33333333-3333-4333-8333-333333333333", "key-a", "")
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status=%d cache=%q", response.Code, response.Header().Get("Cache-Control"))
+	}
+}
+
+func TestCreateTenantReturnsOutlookWarning(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	body := `{"registered_email":"outlook@example.com","account_suffix":"1111","account_key":"3000000000","inbound_domain":"in.example.com","email_provider":"OUTLOOK","intent_ttl_seconds":900,"grace_window_seconds":1200}`
+	response := request(t, handler, http.MethodPost, "/v1/admin/tenants", "admin-token-1234567890123456789012", body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["outlook_warning"] != true {
+		t.Fatalf("outlook_warning = %v", payload["outlook_warning"])
+	}
+}
+
+func TestInvalidUUIDAndDomainReturnBadRequest(t *testing.T) {
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	if got := request(t, handler, http.MethodGet, "/v1/payment-intents/not-a-uuid", "key-a", "").Code; got != http.StatusBadRequest {
+		t.Fatalf("invalid UUID status = %d", got)
+	}
+	body := `{"registered_email":"bad@example.com","account_suffix":"1111","account_key":"3000000000","inbound_domain":"bad_domain"}`
+	if got := request(t, handler, http.MethodPost, "/v1/admin/tenants", "admin-token-1234567890123456789012", body).Code; got != http.StatusBadRequest {
+		t.Fatalf("invalid domain status = %d", got)
+	}
+}
+
+func TestMailPolicyAndMetricsEndpoints(t *testing.T) {
+	fake := newFakeStore()
+	fake.metrics.Observe("notificacionesbancolombia.com", observability.OutcomeAccepted)
+	admin := "admin-token-1234567890123456789012"
+	handler := New(fake, admin, fake.metrics)
+	body := `{"policies":[{"from_domain":"ayn.notificacionesbancolombia.com","dkim_domain":"notificacionesbancolombia.com"}]}`
+	response := request(t, handler, http.MethodPut, "/v1/admin/tenants/11111111-1111-4111-8111-111111111111/mail-policy", admin, body)
+	if response.Code != http.StatusOK || len(fake.mailPolicies["11111111-1111-4111-8111-111111111111"]) != 1 {
+		t.Fatalf("policy status=%d policies=%+v", response.Code, fake.mailPolicies)
+	}
+	response = request(t, handler, http.MethodGet, "/v1/admin/mail-metrics", admin, "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "notificacionesbancolombia.com") {
+		t.Fatalf("metrics status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestCreatePaymentIntentAllowsTenantDefaultExpiry(t *testing.T) {
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	req := httptest.NewRequest(http.MethodPost, "/v1/payment-intents", strings.NewReader(`{"base_amount_cents":100000}`))
+	req.Header.Set("Authorization", "Bearer key-a")
+	req.Header.Set("Idempotency-Key", "default-ttl")
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 

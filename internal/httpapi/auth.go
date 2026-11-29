@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"pagos/internal/store"
+	"pagos/internal/domain"
 )
 
 type contextKey string
@@ -54,7 +54,7 @@ func bearerToken(r *http.Request) string {
 }
 
 func tenantFromContext(ctx context.Context) (string, bool) {
-	tenant, ok := ctx.Value(tenantContextKey).(store.Tenant)
+	tenant, ok := ctx.Value(tenantContextKey).(domain.Tenant)
 	if !ok {
 		return "", false
 	}

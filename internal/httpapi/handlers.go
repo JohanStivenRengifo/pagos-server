@@ -6,19 +6,31 @@ import (
 	"io"
 	"net/http"
 	stdmail "net/mail"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"pagos/internal/domain"
 	"pagos/internal/store"
 )
 
 const maxJSONBytes = 16 << 10
 
+var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 type createTenantRequest struct {
-	RegisteredEmail string `json:"registered_email"`
-	AccountSuffix   string `json:"account_suffix"`
-	InboundDomain   string `json:"inbound_domain"`
+	RegisteredEmail    string `json:"registered_email"`
+	AccountSuffix      string `json:"account_suffix"`
+	AccountKey         string `json:"account_key"`
+	InboundDomain      string `json:"inbound_domain"`
+	IntentTTLSeconds   int64  `json:"intent_ttl_seconds"`
+	GraceWindowSeconds int64  `json:"grace_window_seconds"`
+	EmailProvider      string `json:"email_provider"`
+}
+
+type updateMailPolicyRequest struct {
+	Policies []domain.MailSenderPolicy `json:"policies"`
 }
 
 type createPaymentIntentRequest struct {
@@ -32,6 +44,7 @@ type tenantResponse struct {
 	AccountSuffix   string `json:"account_suffix"`
 	InboundAddress  string `json:"inbound_address,omitempty"`
 	APIKey          string `json:"api_key,omitempty"`
+	OutlookWarning  bool   `json:"outlook_warning"`
 }
 
 type paymentIntentResponse struct {
@@ -41,6 +54,7 @@ type paymentIntentResponse struct {
 	Status              string     `json:"status"`
 	CreatedAt           time.Time  `json:"created_at"`
 	ExpiresAt           time.Time  `json:"expires_at"`
+	GraceUntil          time.Time  `json:"grace_until"`
 	PaidAt              *time.Time `json:"paid_at,omitempty"`
 	MatchedMessageID    string     `json:"matched_message_id,omitempty"`
 }
@@ -57,6 +71,10 @@ type inboundMessageResponse struct {
 	MessageDate            *time.Time `json:"message_date,omitempty"`
 	AmountCents            *int64     `json:"amount_cents,omitempty"`
 	AccountSuffix          string     `json:"account_suffix,omitempty"`
+	PayerName              string     `json:"payer_name,omitempty"`
+	AccountKey             string     `json:"account_key,omitempty"`
+	Classification         string     `json:"classification,omitempty"`
+	ParserVersion          string     `json:"parser_version,omitempty"`
 	Status                 string     `json:"status"`
 	Reason                 string     `json:"reason,omitempty"`
 	RawMessage             []byte     `json:"raw_message,omitempty"`
@@ -80,17 +98,25 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.ToLower(strings.TrimSpace(input.RegisteredEmail))
 	parsed, err := stdmail.ParseAddress(email)
-	if err != nil || parsed.Address != email || !validAccountSuffix(input.AccountSuffix) || strings.TrimSpace(input.InboundDomain) == "" {
+	if err != nil || parsed.Address != email || !validAccountSuffix(input.AccountSuffix) || strings.TrimSpace(input.AccountKey) == "" || strings.TrimSpace(input.InboundDomain) == "" {
 		writeError(w, http.StatusBadRequest, "invalid tenant data")
 		return
 	}
-	created, err := s.store.CreateTenant(r.Context(), store.NewTenant{
-		RegisteredEmail: email,
-		AccountSuffix:   input.AccountSuffix,
-		InboundDomain:   input.InboundDomain,
+	created, err := s.store.CreateTenant(r.Context(), domain.NewTenant{
+		RegisteredEmail:    email,
+		AccountSuffix:      input.AccountSuffix,
+		AccountKey:         input.AccountKey,
+		InboundDomain:      input.InboundDomain,
+		IntentTTLSeconds:   input.IntentTTLSeconds,
+		GraceWindowSeconds: input.GraceWindowSeconds,
+		EmailProvider:      input.EmailProvider,
 	})
 	if errors.Is(err, store.ErrEmailExists) {
 		writeError(w, http.StatusConflict, "registered email already exists")
+		return
+	}
+	if errors.Is(err, store.ErrInvalidInput) {
+		writeError(w, http.StatusBadRequest, "invalid tenant data")
 		return
 	}
 	if err != nil {
@@ -103,7 +129,47 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		AccountSuffix:   created.AccountSuffix,
 		InboundAddress:  created.InboundAddress,
 		APIKey:          created.APIKey,
+		OutlookWarning:  strings.EqualFold(created.EmailProvider, "OUTLOOK"),
 	})
+}
+
+func (s *Server) updateMailPolicy(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("id")
+	if !validUUID(tenantID) {
+		writeError(w, http.StatusBadRequest, "invalid tenant UUID")
+		return
+	}
+	var input updateMailPolicyRequest
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if len(input.Policies) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one mail policy is required")
+		return
+	}
+	err := s.store.UpdateMailPolicy(r.Context(), tenantID, input.Policies)
+	if errors.Is(err, store.ErrInvalidInput) {
+		writeError(w, http.StatusBadRequest, "invalid mail policy")
+		return
+	}
+	if errors.Is(err, store.ErrTenantNotFound) {
+		writeError(w, http.StatusNotFound, "tenant not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not update mail policy")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+func (s *Server) mailMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.metrics == nil {
+		writeError(w, http.StatusServiceUnavailable, "metrics unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.metrics.Snapshot())
 }
 
 func (s *Server) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
@@ -121,13 +187,17 @@ func (s *Server) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if input.BaseAmountCents <= 0 || input.ExpiresInSeconds < 1 || input.ExpiresInSeconds > 7*24*60*60 {
+	if input.BaseAmountCents <= 0 || input.ExpiresInSeconds < 0 || input.ExpiresInSeconds > 7*24*60*60 {
 		writeError(w, http.StatusBadRequest, "invalid amount or expiry")
 		return
 	}
 	intent, err := s.store.CreatePaymentIntent(r.Context(), tenantID, idempotencyKey, input.BaseAmountCents, time.Duration(input.ExpiresInSeconds)*time.Second)
 	if errors.Is(err, store.ErrNoUniqueAmount) || errors.Is(err, store.ErrIdempotencyConflict) {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrInvalidInput) {
+		writeError(w, http.StatusBadRequest, "invalid payment intent")
 		return
 	}
 	if err != nil {
@@ -163,7 +233,12 @@ func (s *Server) getPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	intent, found, err := s.store.GetPaymentIntent(r.Context(), tenantID, r.PathValue("id"))
+	id := r.PathValue("id")
+	if !validUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid payment intent UUID")
+		return
+	}
+	intent, found, err := s.store.GetPaymentIntent(r.Context(), tenantID, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read payment intent")
 		return
@@ -185,7 +260,7 @@ func (s *Server) listInboundMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := r.URL.Query().Get("status")
-	if status != "" && status != "MATCHED" && status != "UNMATCHED" && status != "REVIEW" {
+	if status != "" && !validInboundStatus(status) {
 		writeError(w, http.StatusBadRequest, "invalid status")
 		return
 	}
@@ -207,7 +282,12 @@ func (s *Server) getInboundMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	message, found, err := s.store.GetInboundMessage(r.Context(), tenantID, r.PathValue("id"))
+	id := r.PathValue("id")
+	if !validUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid inbound message UUID")
+		return
+	}
+	message, found, err := s.store.GetInboundMessage(r.Context(), tenantID, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read inbound message")
 		return
@@ -292,7 +372,18 @@ func validAccountSuffix(value string) bool {
 	return true
 }
 
-func paymentIntentDTO(intent store.PaymentIntent) paymentIntentResponse {
+func validUUID(value string) bool { return uuidPattern.MatchString(value) }
+
+func validInboundStatus(value string) bool {
+	switch value {
+	case "MATCHED", "LATE_MATCHED", "UNMATCHED", "REVIEW", "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED":
+		return true
+	default:
+		return false
+	}
+}
+
+func paymentIntentDTO(intent domain.PaymentIntent) paymentIntentResponse {
 	return paymentIntentResponse{
 		ID:                  intent.ID,
 		TenantID:            intent.TenantID,
@@ -300,12 +391,13 @@ func paymentIntentDTO(intent store.PaymentIntent) paymentIntentResponse {
 		Status:              intent.Status,
 		CreatedAt:           intent.CreatedAt,
 		ExpiresAt:           intent.ExpiresAt,
+		GraceUntil:          intent.GraceUntil,
 		PaidAt:              intent.PaidAt,
 		MatchedMessageID:    intent.MatchedMessageID,
 	}
 }
 
-func inboundMessageDTO(message store.InboundMessage) inboundMessageResponse {
+func inboundMessageDTO(message domain.InboundMessage) inboundMessageResponse {
 	return inboundMessageResponse{
 		ID:                     message.ID,
 		TenantID:               message.TenantID,
@@ -318,6 +410,10 @@ func inboundMessageDTO(message store.InboundMessage) inboundMessageResponse {
 		MessageDate:            message.MessageDate,
 		AmountCents:            message.AmountCents,
 		AccountSuffix:          message.AccountSuffix,
+		PayerName:              message.PayerName,
+		AccountKey:             message.AccountKey,
+		Classification:         message.Classification,
+		ParserVersion:          message.ParserVersion,
 		Status:                 message.Status,
 		Reason:                 message.Reason,
 		RawMessage:             message.RawMessage,
@@ -328,6 +424,7 @@ func inboundMessageDTO(message store.InboundMessage) inboundMessageResponse {
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
