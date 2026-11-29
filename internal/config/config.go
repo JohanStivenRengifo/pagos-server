@@ -22,6 +22,7 @@ type Config struct {
 	WebhookRetryMax       time.Duration
 	WebhookPollInterval   time.Duration
 	WebhookRequestTimeout time.Duration
+	WebhookAllowLoopback  bool
 }
 
 func Load() (Config, error) {
@@ -81,6 +82,9 @@ func Load() (Config, error) {
 	if cfg.WebhookPollInterval <= 0 || cfg.WebhookRequestTimeout <= 0 {
 		return Config{}, errors.New("WEBHOOK_POLL_INTERVAL and WEBHOOK_REQUEST_TIMEOUT must be positive")
 	}
+	if cfg.WebhookAllowLoopback, err = envBool("WEBHOOK_ALLOW_LOOPBACK", false); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -92,6 +96,18 @@ func envInt64(name string, fallback int64) (int64, error) {
 	parsed, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%s must be an integer: %w", name, err)
+	}
+	return parsed, nil
+}
+
+func envBool(name string, fallback bool) (bool, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a boolean: %w", name, err)
 	}
 	return parsed, nil
 }

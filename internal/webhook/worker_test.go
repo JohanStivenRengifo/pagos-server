@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestHTTPSenderSignsRawEnvelopeAndHTTPStatusClassification(t *testing.T) {
 	receiver := newWebhookReceiver(testWebhookSecret, false)
 	server := httptest.NewServer(receiver)
 	defer server.Close()
-	sender := NewHTTPSender(server.Client())
+	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopback: true})
 	event := domain.WebhookEvent{
 		EventID: "event-1", TenantID: "tenant-1", Type: domain.WebhookEventMatched,
 		OccurredAt: time.Now().UTC(), Payload: json.RawMessage(`{"amount_cents":101}`),
@@ -59,17 +61,136 @@ func TestHTTPSenderSignsRawEnvelopeAndHTTPStatusClassification(t *testing.T) {
 	}
 }
 
+func TestHTTPSenderUsesNanosecondTimestampForRapidRequests(t *testing.T) {
+	receiver := newWebhookReceiver(testWebhookSecret, false)
+	server := httptest.NewServer(receiver)
+	defer server.Close()
+	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopback: true})
+	base := time.Now().UTC().UnixNano()
+	times := []time.Time{time.Unix(0, base), time.Unix(0, base+1)}
+	sender.now = func() time.Time {
+		if len(times) == 0 {
+			return time.Unix(0, base+1)
+		}
+		next := times[0]
+		times = times[1:]
+		return next
+	}
+	event := domain.WebhookEvent{
+		EventID: "event-rapid", TenantID: "tenant-1", Type: domain.WebhookEventMatched,
+		OccurredAt: time.Now().UTC(), Payload: json.RawMessage(`{}`),
+	}
+	for range 2 {
+		if _, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: server.URL, Secret: testWebhookSecret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := receiver.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %+v", requests)
+	}
+	first, err := strconv.ParseInt(requests[0].timestamp, 10, 64)
+	if err != nil || first < 1_000_000_000_000_000_000 {
+		t.Fatalf("timestamp = %q, want Unix nanoseconds", requests[0].timestamp)
+	}
+	if requests[0].timestamp == requests[1].timestamp || requests[0].signature == requests[1].signature {
+		t.Fatalf("rapid requests reused timestamp/signature: %+v", requests)
+	}
+}
+
+func TestHTTPSenderBlocksLoopbackUnlessExplicitlyAllowed(t *testing.T) {
+	receiver := newWebhookReceiver(testWebhookSecret, false)
+	server := httptest.NewServer(receiver)
+	defer server.Close()
+	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{})
+	event := domain.WebhookEvent{EventID: "event-ssrf", TenantID: "tenant-1", Type: domain.WebhookEventMatched, Payload: json.RawMessage(`{}`)}
+	if _, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: server.URL, Secret: testWebhookSecret}); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("loopback send error = %v, want blocked loopback", err)
+	}
+	if got := len(receiver.snapshot()); got != 0 {
+		t.Fatalf("blocked loopback receiver got %d requests", got)
+	}
+}
+
+func TestHTTPSenderBlocksPrivateLinkLocalAndMetadataResolvedAddresses(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		ips  []string
+	}{
+		{"private", []string{"10.0.0.1"}},
+		{"private-ipv6", []string{"fd00::1"}},
+		{"link-local", []string{"169.254.169.254"}},
+		{"metadata", []string{"100.100.100.200"}},
+		{"mixed-public-private", []string{"8.8.8.8", "10.0.0.1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := staticIPResolver{host: "webhook.example", ips: parseTestIPs(tt.ips)}
+			sender := NewHTTPSenderWithOptions(&http.Client{Timeout: time.Second}, SenderOptions{Resolver: resolver})
+			event := domain.WebhookEvent{EventID: "event-ssrf", TenantID: "tenant-1", Type: domain.WebhookEventMatched, Payload: json.RawMessage(`{}`)}
+			if _, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: "http://webhook.example/webhook", Secret: testWebhookSecret}); err == nil || !strings.Contains(err.Error(), "blocked") {
+				t.Fatalf("resolved send error = %v, want blocked address", err)
+			}
+		})
+	}
+}
+
+func TestHTTPSenderDoesNotFollowRedirects(t *testing.T) {
+	var targetRequests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer redirect.Close()
+	sender := NewHTTPSenderWithOptions(redirect.Client(), SenderOptions{AllowLoopback: true})
+	event := domain.WebhookEvent{EventID: "event-redirect", TenantID: "tenant-1", Type: domain.WebhookEventMatched, Payload: json.RawMessage(`{}`)}
+	result, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: redirect.URL, Secret: testWebhookSecret})
+	if err != nil || result.StatusCode != http.StatusFound {
+		t.Fatalf("redirect result = %+v, %v", result, err)
+	}
+	if got := targetRequests.Load(); got != 0 {
+		t.Fatalf("redirect target received %d requests", got)
+	}
+}
+
+type staticIPResolver struct {
+	host string
+	ips  []net.IP
+}
+
+func (r staticIPResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if host != r.host {
+		return nil, fmt.Errorf("unexpected DNS host %q", host)
+	}
+	result := make([]net.IPAddr, 0, len(r.ips))
+	for _, ip := range r.ips {
+		result = append(result, net.IPAddr{IP: ip})
+	}
+	return result, nil
+}
+
+func parseTestIPs(values []string) []net.IP {
+	result := make([]net.IP, 0, len(values))
+	for _, value := range values {
+		result = append(result, net.ParseIP(value))
+	}
+	return result
+}
+
 func TestWebhookReceiverRejectsStaleAndReplayedRequestsButDeduplicatesEventID(t *testing.T) {
 	receiver := newWebhookReceiver(testWebhookSecret, true)
 	server := httptest.NewServer(receiver)
 	defer server.Close()
 	body := []byte(`{"event_id":"event-replay","tenant_id":"tenant-1","type":"tenant.silent","occurred_at":"2026-11-29T12:00:00Z","payload":{}}`)
 
-	stale := time.Now().Add(-10 * time.Minute).Unix()
+	stale := time.Now().Add(-10 * time.Minute).UnixNano()
 	if status := signedRequest(t, server.URL, body, stale, testWebhookSecret); status != http.StatusUnauthorized {
 		t.Fatalf("stale timestamp status = %d, want 401", status)
 	}
-	fresh := time.Now().Unix()
+	fresh := time.Now().UnixNano()
 	if status := signedRequest(t, server.URL, body, fresh, testWebhookSecret); status != http.StatusNoContent {
 		t.Fatalf("fresh request status = %d, want 204", status)
 	}
@@ -121,6 +242,9 @@ func TestWorkerRetries5xxWithSameEventIDAndRecordsSuccess(t *testing.T) {
 	requests := receiver.snapshot()
 	if len(requests) != 2 || requests[0].eventID != event.EventID || requests[1].eventID != event.EventID {
 		t.Fatalf("requests = %+v", requests)
+	}
+	if requests[0].signature == requests[1].signature {
+		t.Fatalf("rapid retry reused signature: %+v", requests)
 	}
 	for _, request := range requests {
 		if !strings.HasSuffix(request.occurredAt, "Z") {
@@ -363,7 +487,7 @@ func newTestWorker(repo domain.WebhookWorkerRepository, client *http.Client, max
 	cfg.TenantLimit = 10
 	cfg.Lease = time.Minute
 	cfg.Jitter = func() float64 { return 1 }
-	worker, err := New(repo, NewHTTPSender(client), cfg)
+	worker, err := New(repo, NewHTTPSenderWithOptions(client, SenderOptions{AllowLoopback: true}), cfg)
 	if err != nil {
 		panic(err)
 	}
@@ -439,7 +563,7 @@ func (r *webhookReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	timestampText := req.Header.Get(domain.HeaderWebhookTimestamp)
 	timestamp, err := strconv.ParseInt(timestampText, 10, 64)
-	if err != nil || time.Since(time.Unix(timestamp, 0)) > 5*time.Minute || time.Unix(timestamp, 0).Sub(time.Now()) > 5*time.Minute {
+	if err != nil || time.Since(time.Unix(0, timestamp)) > 5*time.Minute || time.Unix(0, timestamp).Sub(time.Now()) > 5*time.Minute {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}

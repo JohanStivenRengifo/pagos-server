@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestRequiredWebhookEventsAreTransactionalAndTenantScoped(t *testing.T) {
 	}
 	for _, eventType := range []domain.WebhookEventType{
 		domain.WebhookEventMatched, domain.WebhookEventExpired,
-		domain.WebhookEventReviewRequired, domain.WebhookEventInboundRejected, domain.WebhookEventTenantSilent,
+		domain.WebhookEventPaymentIntentReviewRequired, domain.WebhookEventInboundRejected, domain.WebhookEventTenantSilent,
 	} {
 		if counts[eventType] != 1 {
 			t.Fatalf("event count %s = %d, want 1; all=%+v", eventType, counts[eventType], counts)
@@ -216,6 +217,116 @@ func TestWebhookClaimsPauseWhileTenantIsSuspended(t *testing.T) {
 	claims, err = repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, 10)
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("reactivated claims = %+v, %v", claims, err)
+	}
+}
+
+func TestSuspensionDuringSendDefersAggregateAndReconciliationRepairsIt(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Store{pool: openRLSRolePool(t, admin)}
+	tenant := createWebhookTestTenant(t, repo, "inflight-suspension@example.com")
+	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+		TenantID: tenant.ID, URL: "https://example.com/webhook", Secret: "01234567890123456789012345678901",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+		TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: "incident-1", Payload: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims = %+v, %v", claims, err)
+	}
+	suspended := domain.TenantSuspended
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &suspended}); err != nil {
+		t.Fatal(err)
+	}
+	status, found, err := repo.TenantStatus(ctx, tenant.ID)
+	if err != nil || !found || status != domain.TenantSuspended {
+		t.Fatalf("tenant status before completion = %q, %t, %v", status, found, err)
+	}
+	if err := repo.CompleteWebhookDelivery(ctx, domain.WebhookDeliveryResult{
+		DeliveryID: claims[0].DeliveryID, TenantID: tenant.ID, Attempt: 1,
+	}); !errors.Is(err, ErrWebhookAggregateDeferred) {
+		t.Fatalf("completion error = %v, want deferred aggregate", err)
+	}
+	active := domain.TenantActive
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &active}); err != nil {
+		t.Fatal(err)
+	}
+	stale, found, err := repo.GetWebhookEvent(ctx, tenant.ID, event.EventID)
+	if err != nil || !found || stale.Status != domain.WebhookEventPending || stale.Attempts != 0 {
+		t.Fatalf("stale aggregate before reconciliation = %+v, %t, %v", stale, found, err)
+	}
+	repaired, err := repo.ReconcileWebhookAggregates(ctx, tenant.ID, 10)
+	if err != nil || repaired != 1 {
+		t.Fatalf("reconciled count = %d, %v", repaired, err)
+	}
+	sent, _, err := repo.GetWebhookEvent(ctx, tenant.ID, event.EventID)
+	if err != nil || sent.Status != domain.WebhookEventSent || sent.Attempts != 1 {
+		t.Fatalf("repaired aggregate = %+v, %v", sent, err)
+	}
+}
+
+func TestConcurrentTwoEndpointCompletionsDoNotLoseAggregate(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createWebhookTestTenant(t, repo, "concurrent-endpoints@example.com")
+	for _, target := range []string{"https://example.com/one", "https://example.com/two"} {
+		if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+			TenantID: tenant.ID, URL: target, Secret: "01234567890123456789012345678901",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const eventCount = 20
+	for i := range eventCount {
+		if _, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+			TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: fmt.Sprintf("incident-%d", i), Payload: json.RawMessage(`{}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claims, err := repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, eventCount*2)
+	if err != nil || len(claims) != eventCount*2 {
+		t.Fatalf("claims = %d, %v", len(claims), err)
+	}
+	byEvent := make(map[string][]domain.ClaimedWebhookDelivery)
+	for _, claim := range claims {
+		byEvent[claim.EventID] = append(byEvent[claim.EventID], claim)
+	}
+	errs := make(chan error, eventCount*2)
+	for _, deliveries := range byEvent {
+		for _, delivery := range deliveries {
+			go func() {
+				errs <- repo.CompleteWebhookDelivery(ctx, domain.WebhookDeliveryResult{
+					DeliveryID: delivery.DeliveryID, TenantID: tenant.ID, Attempt: 1,
+				})
+			}()
+		}
+	}
+	for range eventCount * 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := repo.ListWebhookEvents(ctx, tenant.ID, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Status != domain.WebhookEventSent || event.Attempts != 2 {
+			t.Fatalf("event %s lost concurrent aggregate: %+v", event.EventID, event)
+		}
 	}
 }
 

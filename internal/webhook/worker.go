@@ -89,6 +89,10 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 			break
 		}
 		for _, tenantID := range tenantIDs {
+			if _, err := w.repo.ReconcileWebhookAggregates(ctx, tenantID, w.config.BatchSize); err != nil {
+				cycleErrors = append(cycleErrors, fmt.Errorf("reconcile webhook aggregates for tenant %s: %w", tenantID, err))
+				continue
+			}
 			claims, err := w.repo.ClaimWebhookDeliveries(ctx, tenantID, w.config.Now(), w.config.Lease, w.config.BatchSize)
 			if err != nil {
 				cycleErrors = append(cycleErrors, fmt.Errorf("claim webhook deliveries for tenant %s: %w", tenantID, err))

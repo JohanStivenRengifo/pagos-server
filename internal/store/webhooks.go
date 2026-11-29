@@ -298,7 +298,8 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, result WebhookDeliv
 		return fmt.Errorf("%w: incomplete delivery result", ErrInvalidWebhook)
 	}
 	lastError := sanitizeWebhookError(result.Err)
-	return s.withTenantTx(ctx, result.TenantID, func(tx pgx.Tx) error {
+	deferred := false
+	err := s.withTenantTx(ctx, result.TenantID, func(tx pgx.Tx) error {
 		var eventID string
 		if err := tx.QueryRow(ctx, `SELECT event_id::text FROM webhook_deliveries WHERE tenant_id=$1 AND id=$2`,
 			result.TenantID, result.DeliveryID).Scan(&eventID); err != nil {
@@ -306,6 +307,17 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, result WebhookDeliv
 				return ErrWebhookDeliveryNotFound
 			}
 			return err
+		}
+		// Serialize endpoint completions before changing either delivery or the parent aggregate.
+		var lockedEventID string
+		err := tx.QueryRow(ctx, `SELECT id::text FROM outbox_events WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+			result.TenantID, eventID).Scan(&lockedEventID)
+		parentLocked := err == nil
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !parentLocked {
+			deferred = true
 		}
 		status := "SENT"
 		nextAttemptAt := time.Now().UTC()
@@ -333,8 +345,24 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, result WebhookDeliv
 		if tag.RowsAffected() != 1 {
 			return ErrWebhookDeliveryNotFound
 		}
-		return updateWebhookEventAggregateTx(ctx, tx, result.TenantID, eventID)
+		if parentLocked {
+			updated, err := updateWebhookEventAggregateTx(ctx, tx, result.TenantID, lockedEventID)
+			if err != nil {
+				return err
+			}
+			if !updated {
+				deferred = true
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if deferred {
+		return ErrWebhookAggregateDeferred
+	}
+	return nil
 }
 
 func (s *Store) ReleaseWebhookDeliveries(ctx context.Context, tenantID string, deliveryIDs []string, nextAttemptAt time.Time) error {
@@ -395,8 +423,69 @@ func (s *Store) ReplayWebhookEvent(ctx context.Context, tenantID, eventID string
 	return generation, err
 }
 
-func updateWebhookEventAggregateTx(ctx context.Context, tx pgx.Tx, tenantID, eventID string) error {
-	_, err := tx.Exec(ctx, `
+func (s *Store) ReconcileWebhookAggregates(ctx context.Context, tenantID string, limit int) (int, error) {
+	if limit < 1 || limit > 1000 {
+		limit = 100
+	}
+	repaired := 0
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			WITH latest AS (
+				SELECT event_id, endpoint_id, max(generation) AS generation
+				FROM webhook_deliveries WHERE tenant_id=$1 GROUP BY event_id, endpoint_id
+			), current AS (
+				SELECT d.event_id, d.status, d.attempts, d.last_attempt_at, d.last_error
+				FROM latest l JOIN webhook_deliveries d
+				  ON d.event_id=l.event_id AND d.endpoint_id=l.endpoint_id AND d.generation=l.generation
+			), summary AS (
+				SELECT event_id, bool_and(status='SENT') AS all_sent,
+					bool_and(status IN ('SENT', 'DEAD_LETTER')) AS all_terminal,
+					COALESCE(sum(attempts), 0) AS attempts,
+					max(last_attempt_at) AS last_attempt_at
+				FROM current GROUP BY event_id
+			)
+			SELECT e.id
+			FROM outbox_events e JOIN summary s ON s.event_id=e.id
+			WHERE e.tenant_id=$1 AND s.all_terminal
+			  AND (e.status <> CASE WHEN s.all_sent THEN 'SENT' ELSE 'DEAD_LETTER' END
+			       OR e.attempts <> s.attempts
+			       OR e.last_attempt_at IS DISTINCT FROM s.last_attempt_at)
+			ORDER BY e.created_at, e.id
+			LIMIT $2
+			FOR UPDATE OF e SKIP LOCKED`, tenantID, limit)
+		if err != nil {
+			return err
+		}
+		var eventIDs []string
+		for rows.Next() {
+			var eventID string
+			if err := rows.Scan(&eventID); err != nil {
+				rows.Close()
+				return err
+			}
+			eventIDs = append(eventIDs, eventID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, eventID := range eventIDs {
+			updated, err := updateWebhookEventAggregateTx(ctx, tx, tenantID, eventID)
+			if err != nil {
+				return err
+			}
+			if updated {
+				repaired++
+			}
+		}
+		return nil
+	})
+	return repaired, err
+}
+
+func updateWebhookEventAggregateTx(ctx context.Context, tx pgx.Tx, tenantID, eventID string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
 		WITH latest AS (
 			SELECT endpoint_id, max(generation) AS generation
 			FROM webhook_deliveries WHERE tenant_id=$1 AND event_id=$2 GROUP BY endpoint_id
@@ -425,7 +514,7 @@ func updateWebhookEventAggregateTx(ctx context.Context, tx pgx.Tx, tenantID, eve
 		), '')
 		FROM summary s
 		WHERE e.tenant_id=$1 AND e.id=$2`, tenantID, eventID)
-	return err
+	return tag.RowsAffected() == 1, err
 }
 
 func webhookEventDestinations(event *WebhookEvent) []any {

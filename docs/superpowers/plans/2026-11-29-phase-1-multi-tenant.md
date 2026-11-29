@@ -62,17 +62,17 @@
 
 ### Task 4: Signed webhook delivery with retries and replay
 
-**Files:** migration `009_webhooks.sql`, domain webhook ports, store outbox adapter, worker/delivery adapter, HTTP management/tests.
+**Files:** migrations `009_webhooks.sql` and `010_webhook_fixes.sql`, domain webhook ports, store outbox adapter, worker/delivery adapter, HTTP management/tests.
 **Interfaces:** webhook endpoint/secret, event envelope `event_id`, HMAC-SHA256 timestamp signature, retry policy, dead-letter and manual replay.
 - [ ] Write failing receiver tests for signature/timestamp/replay, retry/backoff/jitter, dead-letter, manual replay, and idempotent event IDs.
-- [ ] Rename/emit required event types transactionally: `payment_intent.matched`, `.late_matched`, `.expired`, `review_required`, `inbound.rejected`, `tenant.silent`.
+- [ ] Rename/emit required event types transactionally: `payment_intent.matched`, `.late_matched`, `.expired`, `payment_intent.review_required`, `inbound.rejected`, `tenant.silent`.
 - [ ] Implement bounded worker, exponential backoff with jitter, attempt/dead-letter state, and paused suspended tenants.
 - [ ] Implement authenticated webhook management/replay endpoints and audit.
 - [ ] Run tests and commit `feat: deliver signed tenant webhooks`.
 
 ### Task 5: Silent-tenant detector
 
-**Files:** `internal/store/migrations/010_silent_tenants.sql`, domain detector port, store metrics adapter, scheduler/job, HTTP metrics/tests.
+**Files:** `internal/store/migrations/011_silent_tenants.sql`, domain detector port, store metrics adapter, scheduler/job, HTTP metrics/tests.
 **Interfaces:** configurable silence hours and parse-failure threshold; emits `tenant.silent` once per incident with metric.
 - [ ] Write failing tests for historical tenant silence, parse-failure rate, recovery/reset, and duplicate suppression.
 - [ ] Implement bounded detector job over parsed inbound activity and outbox emission.
@@ -81,7 +81,7 @@
 
 ### Task 6: Encrypted raw-mail retention and payer deletion
 
-**Files:** ADR, migration `011_retention.sql`, domain cipher/retention ports, AES-GCM adapter, purge/deletion jobs, HTTP endpoint/tests.
+**Files:** ADR, migration `012_retention.sql`, domain cipher/retention ports, AES-GCM adapter, purge/deletion jobs, HTTP endpoint/tests.
 **Interfaces:** 32-byte env key + key version, AES-256-GCM encrypt/decrypt, configurable TTL default 30 days, idempotent purge, payer-data deletion.
 - [ ] Write failing tests for round-trip encryption, key-version rotation, TTL purge/idempotency, and payer deletion/anonymization.
 - [ ] Implement ciphertext columns and adapter; never log/return plaintext outside authorized detail paths.

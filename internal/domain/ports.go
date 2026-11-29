@@ -70,6 +70,7 @@ type WebhookWorkerRepository interface {
 	ActiveTenantIDs(ctx context.Context, after string, limit int) ([]string, error)
 	TenantStatus(ctx context.Context, tenantID string) (TenantStatus, bool, error)
 	ClaimWebhookDeliveries(ctx context.Context, tenantID string, now time.Time, lease time.Duration, limit int) ([]ClaimedWebhookDelivery, error)
+	ReconcileWebhookAggregates(ctx context.Context, tenantID string, limit int) (int, error)
 	CompleteWebhookDelivery(ctx context.Context, result WebhookDeliveryResult) error
 	ReleaseWebhookDeliveries(ctx context.Context, tenantID string, deliveryIDs []string, nextAttemptAt time.Time) error
 }

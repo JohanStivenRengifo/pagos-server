@@ -296,7 +296,7 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 	var matchedEvents, reviewEvents int
 	if err := admin.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE type='payment_intent.matched'),
-		       count(*) FILTER (WHERE type='review_required')
+		       count(*) FILTER (WHERE type='payment_intent.review_required')
 		FROM outbox_events WHERE tenant_id=$1`, tenantA.ID).Scan(&matchedEvents, &reviewEvents); err != nil {
 		t.Fatalf("count outbox events: %v", err)
 	}

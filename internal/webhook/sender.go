@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,12 +33,25 @@ type Sender interface {
 	Send(ctx context.Context, request OutboundWebhook) (SendResult, error)
 }
 
+type IPResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+}
+
+type SenderOptions struct {
+	AllowLoopback bool
+	Resolver      IPResolver
+}
+
 type HTTPSender struct {
 	client *http.Client
 	now    func() time.Time
 }
 
 func NewHTTPSender(client *http.Client) *HTTPSender {
+	return NewHTTPSenderWithOptions(client, SenderOptions{})
+}
+
+func NewHTTPSenderWithOptions(client *http.Client, options SenderOptions) *HTTPSender {
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -45,7 +59,67 @@ func NewHTTPSender(client *http.Client) *HTTPSender {
 	clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if configured, ok := client.Transport.(*http.Transport); ok {
+		transport = configured.Clone()
+	}
+	transport.Proxy = nil
+	transport.DialTLSContext = nil
+	transport.DialContext = restrictedDialContext(options)
+	clone.Transport = transport
 	return &HTTPSender{client: &clone, now: time.Now}
+}
+
+func restrictedDialContext(options SenderOptions) func(context.Context, string, string) (net.Conn, error) {
+	resolver := options.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("resolve webhook address: %w", err)
+		}
+		ips, err := resolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve webhook host: %w", err)
+		}
+		if len(ips) == 0 {
+			return nil, errors.New("webhook host resolved no addresses")
+		}
+		for _, ip := range ips {
+			if reason := blockedWebhookIP(ip.IP, options.AllowLoopback); reason != "" {
+				return nil, fmt.Errorf("webhook destination %s is blocked: %s", ip.IP, reason)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+}
+
+func blockedWebhookIP(ip net.IP, allowLoopback bool) string {
+	if ip == nil {
+		return "invalid address"
+	}
+	if ip.IsLoopback() {
+		if allowLoopback {
+			return ""
+		}
+		return "loopback"
+	}
+	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.ParseIP("100.100.100.200")) {
+		return "private, link-local, or metadata address"
+	}
+	return ""
 }
 
 func (s *HTTPSender) Send(ctx context.Context, request OutboundWebhook) (SendResult, error) {
@@ -57,7 +131,7 @@ func (s *HTTPSender) Send(ctx context.Context, request OutboundWebhook) (SendRes
 			return SendResult{}, fmt.Errorf("encode webhook envelope: %w", err)
 		}
 	}
-	timestamp := s.now().UTC().Unix()
+	timestamp := s.now().UTC().UnixNano()
 	timestampText := strconv.FormatInt(timestamp, 10)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, request.URL, bytes.NewReader(body))
 	if err != nil {

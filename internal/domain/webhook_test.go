@@ -11,12 +11,12 @@ import (
 
 func TestWebhookSignatureCoversTimestampAndRawBody(t *testing.T) {
 	body := []byte(`{"event_id":"event-1","payload":{"amount_cents":101}}`)
-	timestamp := int64(1793318400)
+	timestamp := int64(1793318400000000000)
 	secret := "01234567890123456789012345678901"
 
 	got := SignWebhook(timestamp, body, secret)
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte("1793318400."))
+	_, _ = mac.Write([]byte("1793318400000000000."))
 	_, _ = mac.Write(body)
 	want := hex.EncodeToString(mac.Sum(nil))
 	if got != want {
@@ -46,6 +46,25 @@ func TestWebhookRetryDelayIsExponentialJitteredAndBounded(t *testing.T) {
 	}
 	if got := policy.Delay(20, 1.5); got != 8*time.Second {
 		t.Fatalf("capped delay = %v, want 8s", got)
+	}
+}
+
+func TestWebhookEventTypeContractUsesPublicPaymentIntentNames(t *testing.T) {
+	required := []WebhookEventType{
+		"payment_intent.matched",
+		"payment_intent.late_matched",
+		"payment_intent.expired",
+		"payment_intent.review_required",
+		"inbound.rejected",
+		"tenant.silent",
+	}
+	for _, eventType := range required {
+		if !eventType.Valid() {
+			t.Errorf("required event type %q is invalid", eventType)
+		}
+	}
+	if (WebhookEventType("review_required")).Valid() {
+		t.Fatal("legacy review_required event type is still valid")
 	}
 }
 

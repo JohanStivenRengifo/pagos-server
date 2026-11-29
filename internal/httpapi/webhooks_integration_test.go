@@ -76,7 +76,7 @@ func TestWebhookReplayEndpointUsesTenantScopeAndWritesAuditWithRealStore(t *test
 	}
 	cfg := webhookworker.DefaultConfig()
 	cfg.RetryPolicy = domain.RetryPolicy{MaxAttempts: 3, InitialBackoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond}
-	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(receiver.Client()), cfg)
+	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSenderWithOptions(receiver.Client(), webhookworker.SenderOptions{AllowLoopback: true}), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

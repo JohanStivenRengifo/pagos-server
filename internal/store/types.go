@@ -25,6 +25,7 @@ var (
 	ErrWebhookNotFound             = domain.ErrWebhookNotFound
 	ErrWebhookNotDeadLetter        = domain.ErrWebhookNotDeadLetter
 	ErrWebhookDeliveryNotFound     = domain.ErrWebhookDeliveryNotFound
+	ErrWebhookAggregateDeferred    = domain.ErrWebhookAggregateDeferred
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20

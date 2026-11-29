@@ -321,7 +321,7 @@ func enqueueInboundWebhookTx(ctx context.Context, tx pgx.Tx, tenantID, inboundID
 	var eventType domain.WebhookEventType
 	switch status {
 	case "REVIEW":
-		eventType = domain.WebhookEventReviewRequired
+		eventType = domain.WebhookEventPaymentIntentReviewRequired
 	case "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED":
 		eventType = domain.WebhookEventInboundRejected
 	default:

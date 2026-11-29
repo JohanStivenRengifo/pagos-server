@@ -21,18 +21,18 @@ const (
 type WebhookEventType string
 
 const (
-	WebhookEventMatched         WebhookEventType = "payment_intent.matched"
-	WebhookEventLateMatched     WebhookEventType = "payment_intent.late_matched"
-	WebhookEventExpired         WebhookEventType = "payment_intent.expired"
-	WebhookEventReviewRequired  WebhookEventType = "review_required"
-	WebhookEventInboundRejected WebhookEventType = "inbound.rejected"
-	WebhookEventTenantSilent    WebhookEventType = "tenant.silent"
+	WebhookEventMatched                     WebhookEventType = "payment_intent.matched"
+	WebhookEventLateMatched                 WebhookEventType = "payment_intent.late_matched"
+	WebhookEventExpired                     WebhookEventType = "payment_intent.expired"
+	WebhookEventPaymentIntentReviewRequired WebhookEventType = "payment_intent.review_required"
+	WebhookEventInboundRejected             WebhookEventType = "inbound.rejected"
+	WebhookEventTenantSilent                WebhookEventType = "tenant.silent"
 )
 
 func (t WebhookEventType) Valid() bool {
 	switch t {
 	case WebhookEventMatched, WebhookEventLateMatched, WebhookEventExpired,
-		WebhookEventReviewRequired, WebhookEventInboundRejected, WebhookEventTenantSilent:
+		WebhookEventPaymentIntentReviewRequired, WebhookEventInboundRejected, WebhookEventTenantSilent:
 		return true
 	default:
 		return false
@@ -162,8 +162,9 @@ func VerifyWebhookSignature(timestamp int64, body []byte, secret, signature stri
 }
 
 var (
-	ErrInvalidWebhook          = errors.New("invalid webhook")
-	ErrWebhookNotFound         = errors.New("webhook not found")
-	ErrWebhookNotDeadLetter    = errors.New("webhook event is not dead-lettered")
-	ErrWebhookDeliveryNotFound = errors.New("webhook delivery not found")
+	ErrInvalidWebhook           = errors.New("invalid webhook")
+	ErrWebhookNotFound          = errors.New("webhook not found")
+	ErrWebhookNotDeadLetter     = errors.New("webhook event is not dead-lettered")
+	ErrWebhookDeliveryNotFound  = errors.New("webhook delivery not found")
+	ErrWebhookAggregateDeferred = errors.New("webhook event aggregate update deferred until tenant is active")
 )

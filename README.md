@@ -40,6 +40,7 @@ $env:WEBHOOK_RETRY_BASE = '1s'
 $env:WEBHOOK_RETRY_MAX = '1m'
 $env:WEBHOOK_POLL_INTERVAL = '1s'
 $env:WEBHOOK_REQUEST_TIMEOUT = '10s'
+$env:WEBHOOK_ALLOW_LOOPBACK = 'false'
 ```
 
 El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
@@ -177,14 +178,15 @@ Eventos emitidos en la misma transacción que el cambio de negocio:
 - `payment_intent.matched`
 - `payment_intent.late_matched`
 - `payment_intent.expired`
-- `review_required`
+- `payment_intent.review_required`
 - `inbound.rejected`
 - `tenant.silent`
 
 Cada solicitud `POST` contiene el sobre `event_id`, `tenant_id`, `type`, `occurred_at` y
-`payload`, junto con las cabeceras `X-Pagos-Event-Id`, `X-Pagos-Timestamp` (Unix seconds) y
-`X-Pagos-Signature` (hex HMAC-SHA256 de `timestamp + "." + raw_body`). El receptor debe
-validar la firma, rechazar timestamps fuera de su ventana y ser idempotente por `event_id`.
+`payload`, junto con las cabeceras `X-Pagos-Event-Id`, `X-Pagos-Timestamp` (Unix nanoseconds) y
+`X-Pagos-Signature` (hex HMAC-SHA256 de `timestamp + "." + raw_body`). La precisión de
+nanosegundos evita firmas idénticas en reintentos rápidos. El receptor debe validar la firma,
+rechazar timestamps fuera de su ventana o firmas repetidas y ser idempotente por `event_id`.
 
 El worker reintenta errores de red, HTTP 408/429 y 5xx con backoff exponencial acotado y
 jitter. Los demás 4xx y redirects son permanentes. Tras `WEBHOOK_MAX_ATTEMPTS`, la entrega
@@ -192,6 +194,11 @@ queda `DEAD_LETTER`. `POST /v1/webhook-events/{id}/replay` crea una nueva genera
 entrega para el mismo `event_id` y audita el actor. Los tenants `SUSPENDED` pausan tanto la
 selección como el envío; el worker enumera tenants activos y vuelve a comprobar el estado
 inmediatamente antes de cada petición HTTP.
+
+El resolver de red del worker valida todas las direcciones DNS antes de marcar y bloquea
+loopback, redes privadas, link-local, multicast y metadatos de nube; también desactiva
+proxies y redirects para evitar saltos de egress. `WEBHOOK_ALLOW_LOOPBACK=true` es una
+excepción explícita solo para pruebas/desarrollo local y no permite direcciones privadas.
 
 ## Configurar Gmail
 
