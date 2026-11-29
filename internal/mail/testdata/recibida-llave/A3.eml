@@ -1,0 +1,9 @@
+From: alertasynotificaciones@ayn.notificacionesbancolombia.com
+To: tenant@example.com
+Date: Wed, 30 Sep 2026 12:52:00 -0500
+Message-ID: <fixture-a3@example.com>
+Subject: Bancolombia
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+
+<html><body><table role="presentation"><tr><td><b>Bancolombia: Johan, recibiste una transferencia de PAGADOR TRES por $291,046.00 en tu cuenta *1111 conectada a la llave 3000000000 el 30/09/26 a las 12:52.</b></td></tr></table></body></html>
