@@ -1,0 +1,327 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const inboundMessageColumns = `
+	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
+	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
+	coalesce(account_suffix, ''), status, coalesce(reason, ''), raw_message, received_at,
+	coalesce(matched_payment_intent_id::text, '')`
+
+const inboundMessageSummaryColumns = `
+	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
+	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
+	coalesce(account_suffix, ''), status, coalesce(reason, ''), received_at,
+	coalesce(matched_payment_intent_id::text, '')`
+
+func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (IngestResult, error) {
+	if input.TenantID == "" || input.Source == "" || input.MessageID == "" || len(input.Raw) == 0 || len(input.Raw) > 1<<20 {
+		return IngestResult{}, errors.New("invalid bank message input")
+	}
+	if input.Payment.AmountCents <= 0 || input.Payment.Date.IsZero() || len(input.Payment.AccountSuffix) != 4 {
+		return IngestResult{}, errors.New("invalid parsed payment")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now().UTC()
+	if err := expireIntents(ctx, tx, input.TenantID, now); err != nil {
+		return IngestResult{}, err
+	}
+
+	var messageID any
+	if input.MessageID != "" {
+		messageID = input.MessageID
+	}
+	var inboundID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO inbound_messages
+			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
+			 from_address, to_addresses, message_date, amount_cents, account_suffix,
+			 status, reason, raw_message)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'UNMATCHED', NULL, $12)
+		ON CONFLICT DO NOTHING
+		RETURNING id`,
+		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
+		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
+		input.Payment.AmountCents, input.Payment.AccountSuffix, input.Raw,
+	).Scan(&inboundID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		result, err := existingIngestResult(ctx, tx, input.Source, input.MessageID, input.BodyHash)
+		if err != nil {
+			return IngestResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return IngestResult{}, err
+		}
+		result.Duplicate = true
+		return result, nil
+	}
+	if err != nil {
+		return IngestResult{}, fmt.Errorf("insert inbound message: %w", err)
+	}
+
+	var accountSuffix string
+	if err := tx.QueryRow(ctx, `SELECT account_suffix FROM tenants WHERE id=$1`, input.TenantID).Scan(&accountSuffix); err != nil {
+		return IngestResult{}, err
+	}
+	if accountSuffix != input.Payment.AccountSuffix {
+		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REVIEW', reason='account suffix mismatch' WHERE id=$1`, inboundID); err != nil {
+			return IngestResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return IngestResult{}, err
+		}
+		return IngestResult{Status: "REVIEW"}, nil
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM payment_intents
+		WHERE tenant_id=$1 AND expected_amount_cents=$2 AND status='PENDING'
+		  AND date_trunc('second', created_at) <= $3 AND expires_at >= $3 AND expires_at > $4
+		ORDER BY created_at
+		LIMIT 2
+		FOR UPDATE`, input.TenantID, input.Payment.AmountCents, input.Payment.Date, now)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	var intentIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return IngestResult{}, err
+		}
+		intentIDs = append(intentIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return IngestResult{}, err
+	}
+	rows.Close()
+
+	if len(intentIDs) != 1 {
+		reason := "no pending intent matches amount and date window"
+		if len(intentIDs) > 1 {
+			reason = "multiple pending intents match"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason=$2 WHERE id=$1`, inboundID, reason); err != nil {
+			return IngestResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return IngestResult{}, err
+		}
+		return IngestResult{Status: "UNMATCHED"}, nil
+	}
+
+	intentID := intentIDs[0]
+	paidAt := time.Now().UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE payment_intents
+		SET status='PAID', paid_at=$2, matched_message_id=$3
+		WHERE id=$1 AND status='PENDING'`, intentID, paidAt, inboundID); err != nil {
+		return IngestResult{}, err
+	}
+	payload, err := json.Marshal(struct {
+		PaymentIntentID string    `json:"payment_intent_id"`
+		AmountCents     int64     `json:"amount_cents"`
+		PaidAt          time.Time `json:"paid_at"`
+	}{intentID, input.Payment.AmountCents, paidAt})
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
+		VALUES ($1, $2, 'payment.confirmed', $3)
+		ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload); err != nil {
+		return IngestResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE inbound_messages
+		SET status='MATCHED', matched_payment_intent_id=$2
+		WHERE id=$1`, inboundID, intentID); err != nil {
+		return IngestResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return IngestResult{}, err
+	}
+	return IngestResult{Status: "MATCHED", PaymentIntentID: intentID}, nil
+}
+
+func existingIngestResult(ctx context.Context, tx pgx.Tx, source, messageID string, bodyHash [32]byte) (IngestResult, error) {
+	var result IngestResult
+	var matchedID *string
+	err := tx.QueryRow(ctx, `
+		SELECT status, matched_payment_intent_id::text
+		FROM inbound_messages
+		WHERE source=$1 AND (message_id=$2 OR body_hash=$3)
+		ORDER BY received_at
+		LIMIT 1`, source, messageID, bodyHash[:]).Scan(&result.Status, &matchedID)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if matchedID != nil {
+		result.PaymentIntentID = *matchedID
+	}
+	return result, nil
+}
+
+func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
+	if input.TenantID == "" || input.Source == "" || len(input.Raw) == 0 || len(input.Raw) > 1<<20 {
+		return errors.New("invalid review message input")
+	}
+	var messageID any
+	if input.MessageID != "" {
+		messageID = input.MessageID
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var inboundID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO inbound_messages
+			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
+			 from_address, to_addresses, status, reason, raw_message)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REVIEW', $9, $10)
+		ON CONFLICT DO NOTHING
+		RETURNING id`,
+		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
+		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Reason, input.Raw,
+	).Scan(&inboundID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tx.Commit(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	var stored int64
+	if err := tx.QueryRow(ctx, `SELECT review_storage_bytes FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&stored); err != nil {
+		return err
+	}
+	if stored > MaxReviewStorageBytes-int64(len(input.Raw)) {
+		return ErrReviewQuotaExceeded
+	}
+	if _, err := tx.Exec(ctx, `UPDATE tenants SET review_storage_bytes=review_storage_bytes+$2 WHERE id=$1`, input.TenantID, len(input.Raw)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+var gmailCodePattern = regexp.MustCompile(`^[0-9]{6,12}$`)
+
+func (s *Store) SaveGmailConfirmation(ctx context.Context, tenantID, code string, receivedAt time.Time) error {
+	if !gmailCodePattern.MatchString(code) {
+		return errors.New("invalid Gmail confirmation code")
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO gmail_confirmations
+			(tenant_id, code, sender, subject, received_at, expires_at)
+		VALUES ($1, $2, 'forwarding-noreply@google.com', 'Gmail Forwarding Confirmation', $3, $4)`,
+		tenantID, code, receivedAt, receivedAt.Add(15*time.Minute))
+	return err
+}
+
+func (s *Store) LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error) {
+	var code string
+	err := s.pool.QueryRow(ctx, `
+		SELECT code FROM gmail_confirmations
+		WHERE tenant_id=$1 AND expires_at > $2
+		ORDER BY received_at DESC
+		LIMIT 1`, tenantID, now).Scan(&code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return code, err == nil, err
+}
+
+func (s *Store) ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]InboundMessage, error) {
+	limit, offset = normalizePage(limit, offset)
+	query := `SELECT ` + inboundMessageSummaryColumns + ` FROM inbound_messages WHERE tenant_id=$1`
+	args := []any{tenantID}
+	if status != "" {
+		query += ` AND status=$2`
+		args = append(args, status)
+	}
+	query += ` ORDER BY received_at DESC LIMIT $` + strconv.Itoa(len(args)+1) + ` OFFSET $` + strconv.Itoa(len(args)+2)
+	args = append(args, limit, offset)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var messages []InboundMessage
+	for rows.Next() {
+		message, err := scanInboundMessage(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, message)
+	}
+	return messages, rows.Err()
+}
+
+func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (InboundMessage, bool, error) {
+	message, err := scanInboundMessage(s.pool.QueryRow(ctx, `
+		SELECT `+inboundMessageColumns+`
+		FROM inbound_messages
+		WHERE tenant_id=$1 AND id=$2`, tenantID, id), true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return InboundMessage{}, false, nil
+	}
+	return message, err == nil, err
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+func scanInboundMessage(row pgx.Row, includeRaw bool) (InboundMessage, error) {
+	var message InboundMessage
+	var bodyHash []byte
+	destinations := []any{
+		&message.ID,
+		&message.TenantID,
+		&message.Source,
+		&message.MessageID,
+		&message.DKIMDomain,
+		&bodyHash,
+		&message.SignedHeaders,
+		&message.FromAddress,
+		&message.ToAddresses,
+		&message.MessageDate,
+		&message.AmountCents,
+		&message.AccountSuffix,
+		&message.Status,
+		&message.Reason,
+	}
+	if includeRaw {
+		destinations = append(destinations, &message.RawMessage)
+	}
+	destinations = append(destinations, &message.ReceivedAt, &message.MatchedPaymentIntentID)
+	err := row.Scan(destinations...)
+	if err != nil {
+		return InboundMessage{}, err
+	}
+	if len(bodyHash) != 32 {
+		return InboundMessage{}, errors.New("invalid stored body hash")
+	}
+	copy(message.BodyHash[:], bodyHash)
+	return message, nil
+}
