@@ -73,6 +73,10 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 	if !ok {
 		return ErrUnknownTenant
 	}
+	if tenant.Status != domain.TenantActive {
+		s.observe(pagosmail.ObservedDKIMDomains(raw), observability.OutcomeRejected, tenant.ID)
+		return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "TENANT_SUSPENDED", "tenant is suspended"))
+	}
 
 	lookup := s.lookup
 	if s.resolver != nil {

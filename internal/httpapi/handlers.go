@@ -45,12 +45,16 @@ type createPaymentIntentRequest struct {
 }
 
 type tenantResponse struct {
-	ID              string `json:"id"`
-	RegisteredEmail string `json:"registered_email"`
-	AccountSuffix   string `json:"account_suffix"`
-	InboundAddress  string `json:"inbound_address,omitempty"`
-	APIKey          string `json:"api_key,omitempty"`
-	OutlookWarning  bool   `json:"outlook_warning"`
+	ID                   string              `json:"id"`
+	Status               domain.TenantStatus `json:"status"`
+	RegisteredEmail      string              `json:"registered_email"`
+	AccountSuffix        string              `json:"account_suffix"`
+	Plan                 string              `json:"plan"`
+	APIRateLimit         int                 `json:"api_rate_limit"`
+	APIRateWindowSeconds int64               `json:"api_rate_window_seconds"`
+	InboundAddress       string              `json:"inbound_address,omitempty"`
+	APIKey               string              `json:"api_key,omitempty"`
+	OutlookWarning       bool                `json:"outlook_warning"`
 }
 
 type paymentIntentResponse struct {
@@ -130,12 +134,10 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, tenantResponse{
-		ID:              created.ID,
-		RegisteredEmail: created.RegisteredEmail,
-		AccountSuffix:   created.AccountSuffix,
-		InboundAddress:  created.InboundAddress,
-		APIKey:          created.APIKey,
-		OutlookWarning:  strings.EqualFold(created.EmailProvider, "OUTLOOK"),
+		ID: created.ID, Status: created.Status, RegisteredEmail: created.RegisteredEmail,
+		AccountSuffix: created.AccountSuffix, Plan: created.Plan, APIRateLimit: created.APIRateLimit,
+		APIRateWindowSeconds: created.APIRateWindowSeconds, InboundAddress: created.InboundAddress,
+		APIKey: created.APIKey, OutlookWarning: strings.EqualFold(created.EmailProvider, "OUTLOOK"),
 	})
 }
 
@@ -231,6 +233,10 @@ func (s *Server) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, store.ErrInvalidInput) {
 		writeError(w, http.StatusBadRequest, "invalid payment intent")
+		return
+	}
+	if errors.Is(err, store.ErrTenantSuspended) {
+		writeError(w, http.StatusForbidden, "tenant is suspended")
 		return
 	}
 	if err != nil {
@@ -409,7 +415,7 @@ func validUUID(value string) bool { return uuidPattern.MatchString(value) }
 
 func validInboundStatus(value string) bool {
 	switch value {
-	case "MATCHED", "LATE_MATCHED", "UNMATCHED", "REVIEW", "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED":
+	case "MATCHED", "LATE_MATCHED", "UNMATCHED", "REVIEW", "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED":
 		return true
 	default:
 		return false

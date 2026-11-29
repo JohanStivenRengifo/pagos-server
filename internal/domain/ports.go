@@ -14,6 +14,13 @@ type TenantRepository interface {
 	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
 }
 
+type OnboardingRepository interface {
+	ListTenantAccounts(ctx context.Context, tenantID string) ([]TenantAccount, error)
+	UpdateTenantLifecycle(ctx context.Context, tenantID string, input TenantLifecycleUpdate) (Tenant, error)
+	RotateInboundAddress(ctx context.Context, tenantID string, overlapSeconds int64) (string, error)
+	CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (VerificationChallenge, error)
+}
+
 type PaymentRepository interface {
 	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (PaymentIntent, error)
 	GetPaymentIntent(ctx context.Context, tenantID, id string) (PaymentIntent, bool, error)
@@ -51,6 +58,7 @@ type AuditRepository interface {
 
 type Repository interface {
 	TenantRepository
+	OnboardingRepository
 	PaymentRepository
 	InboundRepository
 	GmailConfirmationRepository

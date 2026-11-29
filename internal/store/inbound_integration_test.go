@@ -50,6 +50,7 @@ func TestIngestBankMessageMatchesAndCreatesOneOutboxEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	input := testBankMessage(tenant.ID, "<bank-1@example.com>", 100001, time.Now())
 
 	result, err := store.IngestBankMessage(ctx, input)
@@ -95,6 +96,7 @@ func TestIngestBankMessageMatchesWithinCreationSecond(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	input := testBankMessage(tenant.ID, "<same-second@example.com>", intent.ExpectedAmountCents, intent.CreatedAt.Truncate(time.Second))
 	result, err := store.IngestBankMessage(ctx, input)
 	if err != nil || result.Status != "MATCHED" {
@@ -122,6 +124,7 @@ func TestIngestBankMessageLateMatchesWithinGrace(t *testing.T) {
 		WHERE id=$1`, intent.ID); err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	input := testBankMessage(tenant.ID, "<late-31@example.com>", intent.ExpectedAmountCents, time.Now())
 	result, err := store.IngestBankMessage(ctx, input)
 	if err != nil || result.Status != "LATE_MATCHED" || result.PaymentIntentID != intent.ID {
@@ -160,6 +163,7 @@ func TestIngestBankMessageDoesNotMatchAfterGrace(t *testing.T) {
 		WHERE id=$1`, intent.ID); err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	result, err := store.IngestBankMessage(ctx, testBankMessage(tenant.ID, "<after-grace@example.com>", intent.ExpectedAmountCents, time.Now()))
 	if err != nil || result.Status != "UNMATCHED" {
 		t.Fatalf("after-grace ingest = %+v, %v", result, err)
@@ -180,6 +184,7 @@ func TestIngestBankMessageDeduplicatesByMessageIDAndBody(t *testing.T) {
 	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "order", 100000, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	first := testBankMessage(tenant.ID, "<bank-1@example.com>", 100001, time.Now())
 	if _, err := store.IngestBankMessage(ctx, first); err != nil {
 		t.Fatal(err)
@@ -231,6 +236,7 @@ func TestIngestBankMessageLeavesNoMatchOrStaleMailUnmatched(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			verifyTestAccount(t, store, tenant.ID)
 			result, err := store.IngestBankMessage(ctx, testBankMessage(tenant.ID, "<bank-1@example.com>", tt.amount, tt.date()))
 			if err != nil || result.Status != "UNMATCHED" || result.PaymentIntentID != "" {
 				t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
@@ -253,6 +259,7 @@ func TestIngestBankMessageConcurrentDuplicatesCreateSingleEvent(t *testing.T) {
 	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "order", 100000, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	input := testBankMessage(tenant.ID, "<bank-race@example.com>", 100001, time.Now())
 
 	var wg sync.WaitGroup

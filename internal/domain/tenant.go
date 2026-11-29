@@ -7,23 +7,57 @@ type MailSenderPolicy struct {
 	DKIMDomain string `json:"dkim_domain"`
 }
 
+type TenantStatus string
+
+const (
+	TenantActive    TenantStatus = "ACTIVE"
+	TenantSuspended TenantStatus = "SUSPENDED"
+	TenantDeleted   TenantStatus = "DELETED"
+)
+
+func (s TenantStatus) Valid() bool {
+	return s == TenantActive || s == TenantSuspended || s == TenantDeleted
+}
+
 type TenantAccount struct {
-	ID       string
-	TenantID string
-	Bank     string
-	Last4    string
-	Key      string
+	ID         string
+	TenantID   string
+	Bank       string
+	Last4      string
+	Key        string
+	Verified   bool
+	VerifiedAt *time.Time
 }
 
 type Tenant struct {
-	ID              string
-	RegisteredEmail string
-	AccountSuffix   string
-	IntentTTL       time.Duration
-	GraceWindow     time.Duration
-	EmailProvider   string
-	MailPolicies    []MailSenderPolicy
-	Accounts        []TenantAccount
+	ID                   string
+	Status               TenantStatus
+	RegisteredEmail      string
+	AccountSuffix        string
+	Plan                 string
+	APIRateLimit         int
+	APIRateWindowSeconds int64
+	IntentTTL            time.Duration
+	GraceWindow          time.Duration
+	EmailProvider        string
+	MailPolicies         []MailSenderPolicy
+	Accounts             []TenantAccount
+}
+
+type TenantLifecycleUpdate struct {
+	Status               *TenantStatus
+	Plan                 *string
+	APIRateLimit         *int
+	APIRateWindowSeconds *int64
+}
+
+type VerificationChallenge struct {
+	ID          string
+	TenantID    string
+	AccountID   string
+	AmountCents int64
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
 }
 
 type NewTenant struct {

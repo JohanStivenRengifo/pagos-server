@@ -33,6 +33,14 @@ type fakeStore struct {
 	memberships      map[string][]domain.Membership
 	apiKeys          map[string][]domain.APIKey
 	audit            map[string][]domain.AuditEntry
+	accounts         map[string][]domain.TenantAccount
+	lifecycleTenant  domain.Tenant
+	lifecycleInput   domain.TenantLifecycleUpdate
+	rotatedAddress   string
+	rotationOverlap  int64
+	challenge        domain.VerificationChallenge
+	challengeTenant  string
+	challengeAccount string
 	revoked          map[string]bool
 	metrics          *observability.MailMetrics
 }
@@ -40,8 +48,8 @@ type fakeStore struct {
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		tenants: map[string]store.Tenant{
-			"key-a": {ID: "11111111-1111-4111-8111-111111111111", RegisteredEmail: "a@example.com", AccountSuffix: "4321"},
-			"key-b": {ID: "22222222-2222-4222-8222-222222222222", RegisteredEmail: "b@example.com", AccountSuffix: "9876"},
+			"key-a": {ID: "11111111-1111-4111-8111-111111111111", Status: domain.TenantActive, RegisteredEmail: "a@example.com", AccountSuffix: "4321"},
+			"key-b": {ID: "22222222-2222-4222-8222-222222222222", Status: domain.TenantActive, RegisteredEmail: "b@example.com", AccountSuffix: "9876"},
 		},
 		intents: map[string]store.PaymentIntent{
 			"33333333-3333-4333-8333-333333333333": {ID: "33333333-3333-4333-8333-333333333333", TenantID: "11111111-1111-4111-8111-111111111111", ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)},
@@ -53,14 +61,18 @@ func newFakeStore() *fakeStore {
 		gmailOK:      true,
 		mailPolicies: make(map[string][]store.MailSenderPolicy),
 		accountKeys:  make(map[string]string),
+		accounts: map[string][]domain.TenantAccount{
+			"11111111-1111-4111-8111-111111111111": {{ID: "15151515-1515-4151-8151-151515151515", TenantID: "11111111-1111-4111-8111-111111111111", Bank: "BANCOLOMBIA", Last4: "4321", Key: "3000000000", Verified: true}},
+		},
 		resolutions: map[string]domain.APIKeyResolution{
-			"key-a":       {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
-			"key-b":       {Tenant: store.Tenant{ID: "22222222-2222-4222-8222-222222222222"}, KeyID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
-			"key-read":    {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", Scopes: []domain.Scope{domain.ScopeIntentsRead}},
-			"key-write":   {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", Scopes: []domain.Scope{domain.ScopeIntentsWrite}},
-			"key-cashier": {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "99999999-9999-4999-8999-999999999999", Role: domain.RoleCashier},
-			"key-owner":   {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "ffffffff-ffff-4fff-8fff-ffffffffffff", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "11111111-1111-4111-8111-111111111112", Role: domain.RoleOwner},
-			"key-orphan":  {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "12121212-1212-4212-8212-121212121212", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "13131313-1313-4313-8313-131313131313"},
+			"key-a":         {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
+			"key-b":         {Tenant: store.Tenant{Status: domain.TenantActive, ID: "22222222-2222-4222-8222-222222222222"}, KeyID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
+			"key-read":      {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", Scopes: []domain.Scope{domain.ScopeIntentsRead}},
+			"key-write":     {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", Scopes: []domain.Scope{domain.ScopeIntentsWrite}},
+			"key-cashier":   {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "99999999-9999-4999-8999-999999999999", Role: domain.RoleCashier},
+			"key-owner":     {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "ffffffff-ffff-4fff-8fff-ffffffffffff", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "11111111-1111-4111-8111-111111111112", Role: domain.RoleOwner},
+			"key-orphan":    {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "12121212-1212-4212-8212-121212121212", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "13131313-1313-4313-8313-131313131313"},
+			"key-suspended": {Tenant: store.Tenant{Status: domain.TenantSuspended, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "14141414-1414-4414-8414-141414141414", Scopes: []domain.Scope{domain.ScopeAdmin}},
 		},
 		users:       make(map[string][]domain.User),
 		memberships: make(map[string][]domain.Membership),
@@ -82,7 +94,7 @@ func (f *fakeStore) CreateTenant(_ context.Context, input store.NewTenant) (stor
 	if input.InboundDomain == "bad_domain" {
 		return store.CreatedTenant{}, store.ErrInvalidInput
 	}
-	f.created = store.CreatedTenant{Tenant: store.Tenant{ID: "tenant-new", RegisteredEmail: input.RegisteredEmail, AccountSuffix: input.AccountSuffix, EmailProvider: input.EmailProvider}, InboundAddress: "t_secret@in.example.com", APIKey: "new-key"}
+	f.created = store.CreatedTenant{Tenant: store.Tenant{Status: domain.TenantActive, ID: "tenant-new", RegisteredEmail: input.RegisteredEmail, AccountSuffix: input.AccountSuffix, EmailProvider: input.EmailProvider}, InboundAddress: "t_secret@in.example.com", APIKey: "new-key"}
 	return f.created, f.createErr
 }
 

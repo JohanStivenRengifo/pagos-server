@@ -7,16 +7,20 @@ import (
 )
 
 var (
-	ErrNoUniqueAmount      = errors.New("no unique pending amount is available")
-	ErrIdempotencyConflict = errors.New("idempotency key was already used with different parameters")
-	ErrEmailExists         = errors.New("registered email already exists")
-	ErrReviewQuotaExceeded = errors.New("tenant review storage quota exceeded")
-	ErrInvalidInput        = errors.New("invalid input")
-	ErrTenantNotFound      = errors.New("tenant not found")
-	ErrUserExists          = errors.New("user already exists")
-	ErrUserNotFound        = errors.New("user not found")
-	ErrMembershipExists    = errors.New("membership already exists")
-	ErrAPIKeyNotFound      = errors.New("API key not found")
+	ErrNoUniqueAmount              = errors.New("no unique pending amount is available")
+	ErrIdempotencyConflict         = errors.New("idempotency key was already used with different parameters")
+	ErrEmailExists                 = errors.New("registered email already exists")
+	ErrReviewQuotaExceeded         = errors.New("tenant review storage quota exceeded")
+	ErrInvalidInput                = errors.New("invalid input")
+	ErrTenantNotFound              = errors.New("tenant not found")
+	ErrUserExists                  = errors.New("user already exists")
+	ErrUserNotFound                = errors.New("user not found")
+	ErrMembershipExists            = errors.New("membership already exists")
+	ErrAPIKeyNotFound              = errors.New("API key not found")
+	ErrTenantSuspended             = errors.New("tenant is suspended")
+	ErrTenantAccountNotFound       = errors.New("tenant account not found")
+	ErrAccountAlreadyVerified      = errors.New("account is already verified")
+	ErrVerificationChallengeExists = errors.New("an active verification challenge already exists")
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20
@@ -26,6 +30,8 @@ type TenantAccount = domain.TenantAccount
 type Tenant = domain.Tenant
 type NewTenant = domain.NewTenant
 type CreatedTenant = domain.CreatedTenant
+type TenantLifecycleUpdate = domain.TenantLifecycleUpdate
+type VerificationChallenge = domain.VerificationChallenge
 type PaymentIntent = domain.PaymentIntent
 type BankMessage = domain.BankMessage
 type ReviewMessage = domain.ReviewMessage

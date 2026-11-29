@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/emersion/go-smtp"
+	"pagos/internal/domain"
 	"pagos/internal/store"
 )
 
@@ -60,6 +61,21 @@ func TestBackendRoutesKnownRecipient(t *testing.T) {
 	}
 	if sink.tenantID != "tenant-1" || string(sink.raw) != string(raw) {
 		t.Fatalf("sink tenant=%q raw=%q", sink.tenantID, sink.raw)
+	}
+}
+
+func TestBackendAcceptsKnownSuspendedRecipient(t *testing.T) {
+	sink := &fakeSink{}
+	backend := NewBackend(fakeResolver{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantSuspended}, ok: true}, sink)
+	session, _ := backend.NewSession(nil)
+	if err := session.Rcpt("secret@in.example.com", nil); err != nil {
+		t.Fatalf("suspended Rcpt() error = %v", err)
+	}
+	if err := session.Data(strings.NewReader("raw")); err != nil {
+		t.Fatalf("suspended Data() error = %v", err)
+	}
+	if sink.tenantID != "tenant-1" {
+		t.Fatalf("suspended sink tenant = %q", sink.tenantID)
 	}
 }
 

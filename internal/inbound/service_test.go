@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"pagos/internal/domain"
 	pagosmail "pagos/internal/mail"
 	"pagos/internal/store"
 	"pagos/internal/testutil"
@@ -89,7 +90,7 @@ func TestServiceSendsSecurityMismatchesToReview(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := signedBank(t, tt.to, tt.body, tt.keys)
-			repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+			repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
 			service := NewService(repo, fixture.LookupTXT)
 
 			if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
@@ -112,7 +113,7 @@ func TestServiceReviewsModifiedBody(t *testing.T) {
 			break
 		}
 	}
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, modified); err != nil {
@@ -141,7 +142,7 @@ func TestServiceCapturesAuthenticatedGmailConfirmation(t *testing.T) {
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "Your confirmation code is 12345678.",
 		[]string{"from", "to", "date", "message-id"})
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
@@ -184,7 +185,7 @@ func TestServiceReviewsForgedGmailConfirmation(t *testing.T) {
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "12345678",
 		[]string{"from", "to", "date", "message-id"})
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
@@ -204,6 +205,21 @@ func TestServiceReturnsRepositoryFailures(t *testing.T) {
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); !errors.Is(err, want) {
 		t.Fatalf("Ingest() error = %v, want %v", err, want)
+	}
+}
+
+func TestServiceRecordsSuspendedTenantMailWithoutAuthenticationOrReconciliation(t *testing.T) {
+	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantSuspended}}
+	lookups := 0
+	service := NewService(repo, func(string) ([]string, error) {
+		lookups++
+		return nil, errors.New("suspended mail must not authenticate")
+	})
+	if err := service.Ingest(context.Background(), repo.tenant.ID, []byte("From: bank@example.com\r\n\r\nraw")); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	if lookups != 0 || len(repo.ingested) != 0 || len(repo.reviews) != 1 || repo.reviews[0].Status != "TENANT_SUSPENDED" {
+		t.Fatalf("lookups=%d ingested=%d reviews=%+v", lookups, len(repo.ingested), repo.reviews)
 	}
 }
 

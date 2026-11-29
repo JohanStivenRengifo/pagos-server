@@ -76,8 +76,29 @@ func TestIdentityMigrationCreatesLegacyAPIKeyWithAdminScope(t *testing.T) {
 		RETURNING id`, secret).Scan(&tenantID); err != nil {
 		t.Fatalf("insert legacy tenant: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+		VALUES ($1, 'BANCOLOMBIA', '4321', '')`, tenantID); err != nil {
+		t.Fatalf("insert legacy account: %v", err)
+	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
+	}
+
+	var verified bool
+	var verifiedAt *time.Time
+	if err := pool.QueryRow(ctx, `
+		SELECT verified, verified_at FROM tenant_accounts WHERE tenant_id=$1`, tenantID).Scan(&verified, &verifiedAt); err != nil || !verified || verifiedAt == nil {
+		t.Fatalf("migrated account trust = verified:%v at:%v, %v", verified, verifiedAt, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+		VALUES ($1, 'BANCOLOMBIA', '9876', '@new')`, tenantID); err != nil {
+		t.Fatalf("insert post-migration account: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT verified FROM tenant_accounts WHERE tenant_id=$1 AND acct_last4='9876'`, tenantID).Scan(&verified); err != nil || verified {
+		t.Fatalf("post-migration account verified = %v, %v, want false", verified, err)
 	}
 
 	var keyID, prefix string

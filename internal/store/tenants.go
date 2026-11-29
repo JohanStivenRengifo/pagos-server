@@ -21,7 +21,16 @@ import (
 const (
 	defaultIntentTTLSeconds = int64(1800)
 	defaultGraceSeconds     = int64(3600)
+	defaultAPIRateLimit     = 60
+	defaultAPIRateWindow    = int64(60)
 )
+
+const tenantColumns = `
+	id, status, registered_email, account_suffix, plan, api_rate_limit, api_rate_window_seconds,
+	intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies`
+
+const tenantAccountColumns = `
+	id, tenant_id, bank, acct_last4, account_key, verified, verified_at`
 
 func defaultMailPolicies() []MailSenderPolicy {
 	return []MailSenderPolicy{
@@ -97,17 +106,26 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 				(id, registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain,
 				 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING id, registered_email, account_suffix, intent_ttl_seconds,
-				grace_window_seconds, email_provider, mail_policies`,
+			RETURNING `+tenantColumns,
 			tenantID, email, input.AccountSuffix, inboundHash[:], apiKey.hash[:], domainName,
 			ttlSeconds, graceSeconds, provider, policyJSON,
-		).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
+		).Scan(&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
+			&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
 			&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		var account TenantAccount
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
-			VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey); err != nil {
+			VALUES ($1, 'BANCOLOMBIA', $2, $3)
+			RETURNING `+tenantAccountColumns,
+			tenant.ID, input.AccountSuffix, accountKey,
+		).Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+			return err
+		}
+		tenant.Accounts = []TenantAccount{account}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO inbound_addresses (tenant_id, token_hash) VALUES ($1, $2)`, tenant.ID, inboundHash[:]); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -129,7 +147,6 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	tenant.Accounts = []TenantAccount{{TenantID: tenant.ID, Bank: "BANCOLOMBIA", Last4: input.AccountSuffix, Key: accountKey}}
 	return CreatedTenant{
 		Tenant:         tenant,
 		InboundAddress: "t_" + inboundToken + "@" + domainName,
@@ -145,23 +162,47 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	}
 	token := strings.TrimPrefix(address[:at], "t_")
 	hash := sha256.Sum256([]byte(token))
-	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
-			grace_window_seconds, email_provider, mail_policies
-		FROM tenants
-		WHERE inbound_token_hash=$1 AND inbound_domain=$2`, hash[:], address[at+1:])
-	if errors.Is(err, errNoTenant) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Tenant{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.inbound_token_hash', $1, true)`, hex.EncodeToString(hash[:])); err != nil {
+		return Tenant{}, false, err
+	}
+	var tenant Tenant
+	var ttlSeconds, graceSeconds int64
+	err = tx.QueryRow(ctx, `
+		SELECT t.id, t.status, t.registered_email, t.account_suffix, t.plan,
+			t.api_rate_limit, t.api_rate_window_seconds, t.intent_ttl_seconds,
+			t.grace_window_seconds, t.email_provider, t.mail_policies
+		FROM tenants t
+		JOIN inbound_addresses a ON a.tenant_id=t.id
+		WHERE a.token_hash=$1 AND t.inbound_domain=$2 AND t.status <> 'DELETED'
+		  AND (a.revoked_at IS NULL OR a.revoked_at > now())`, hash[:], address[at+1:]).Scan(
+		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
+		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
+		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, false, nil
 	}
-	return tenant, err == nil, err
+	if err != nil {
+		return Tenant{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Tenant{}, false, err
+	}
+	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
+	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	if err := s.loadTenantAccounts(ctx, &tenant); err != nil {
+		return Tenant{}, false, err
+	}
+	return tenant, true, nil
 }
 
 func (s *Store) TenantByID(ctx context.Context, id string) (Tenant, bool, error) {
-	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
-			grace_window_seconds, email_provider, mail_policies
-		FROM tenants
-		WHERE id=$1`, id)
+	tenant, err := s.tenantBy(ctx, `SELECT `+tenantColumns+` FROM tenants WHERE id=$1`, id)
 	if errors.Is(err, errNoTenant) {
 		return Tenant{}, false, nil
 	}
@@ -219,7 +260,10 @@ func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, 
 		_, err := tx.Exec(ctx, `
 			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
 			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (tenant_id, bank, acct_last4) DO UPDATE SET account_key=EXCLUDED.account_key`,
+			ON CONFLICT (tenant_id, bank, acct_last4) DO UPDATE
+			SET account_key=EXCLUDED.account_key,
+				verified=tenant_accounts.verified AND tenant_accounts.account_key=EXCLUDED.account_key,
+				verified_at=CASE WHEN tenant_accounts.account_key=EXCLUDED.account_key THEN tenant_accounts.verified_at END`,
 			tenantID, bank, last4, normalizedKey)
 		if err != nil {
 			var pgErr *pgconn.PgError
@@ -237,38 +281,47 @@ func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, 
 var errNoTenant = ErrTenantNotFound
 
 func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant, error) {
-	var tenant Tenant
-	var ttlSeconds, graceSeconds int64
-	err := s.pool.QueryRow(ctx, query, args...).Scan(
-		&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
-		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
-	)
+	tenant, err := scanTenant(s.pool.QueryRow(ctx, query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, errNoTenant
 	}
 	if err != nil {
 		return Tenant{}, err
 	}
+	return tenant, s.loadTenantAccounts(ctx, &tenant)
+}
+
+func scanTenant(row pgx.Row) (Tenant, error) {
+	var tenant Tenant
+	var ttlSeconds, graceSeconds int64
+	if err := row.Scan(
+		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
+		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
+		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
+	); err != nil {
+		return Tenant{}, err
+	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	err = s.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, tenant_id, bank, acct_last4, account_key
-			FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenant.ID)
+	return tenant, nil
+}
+
+func (s *Store) loadTenantAccounts(ctx context.Context, tenant *Tenant) error {
+	return s.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+tenantAccountColumns+` FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenant.ID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var account TenantAccount
-			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key); err != nil {
+			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
 				return err
 			}
 			tenant.Accounts = append(tenant.Accounts, account)
 		}
 		return rows.Err()
 	})
-	return tenant, err
 }
 
 func canonicalMailPolicies(policies []MailSenderPolicy) ([]MailSenderPolicy, error) {

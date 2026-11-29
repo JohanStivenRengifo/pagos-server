@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"pagos/internal/domain"
 )
 
 const paymentIntentColumns = `
@@ -31,8 +32,12 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 	var intent PaymentIntent
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var tenantTTLSeconds, tenantGraceSeconds int64
-		if err := tx.QueryRow(ctx, `SELECT intent_ttl_seconds, grace_window_seconds FROM tenants WHERE id=$1`, tenantID).Scan(&tenantTTLSeconds, &tenantGraceSeconds); err != nil {
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status, intent_ttl_seconds, grace_window_seconds FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status, &tenantTTLSeconds, &tenantGraceSeconds); err != nil {
 			return err
+		}
+		if status != string(domain.TenantActive) {
+			return ErrTenantSuspended
 		}
 		tenantTTL := time.Duration(tenantTTLSeconds) * time.Second
 		if ttl == 0 {

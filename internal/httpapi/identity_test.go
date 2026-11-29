@@ -58,7 +58,7 @@ func (f *fakeStore) CreateAPIKey(_ context.Context, input domain.NewAPIKey) (dom
 	}
 	f.apiKeys[input.TenantID] = append(f.apiKeys[input.TenantID], key)
 	secret := fmt.Sprintf("created-secret-%d", n)
-	f.resolutions[secret] = domain.APIKeyResolution{Tenant: store.Tenant{ID: input.TenantID}, KeyID: key.ID, Scopes: key.Scopes, UserID: key.CreatedByUserID}
+	f.resolutions[secret] = domain.APIKeyResolution{Tenant: store.Tenant{ID: input.TenantID, Status: domain.TenantActive}, KeyID: key.ID, Scopes: key.Scopes, UserID: key.CreatedByUserID}
 	return domain.CreatedAPIKey{APIKey: key, Secret: secret}, nil
 }
 
@@ -78,7 +78,7 @@ func (f *fakeStore) RotateAPIKey(_ context.Context, tenantID, keyID string) (dom
 		rotated.CreatedAt = time.Now().UTC()
 		f.apiKeys[tenantID] = append(f.apiKeys[tenantID], rotated)
 		secret := fmt.Sprintf("rotated-secret-%d", n)
-		f.resolutions[secret] = domain.APIKeyResolution{Tenant: store.Tenant{ID: tenantID}, KeyID: rotated.ID, Scopes: rotated.Scopes, UserID: rotated.CreatedByUserID}
+		f.resolutions[secret] = domain.APIKeyResolution{Tenant: store.Tenant{ID: tenantID, Status: domain.TenantActive}, KeyID: rotated.ID, Scopes: rotated.Scopes, UserID: rotated.CreatedByUserID}
 		return domain.CreatedAPIKey{APIKey: rotated, Secret: secret}, nil
 	}
 	return domain.CreatedAPIKey{}, store.ErrAPIKeyNotFound

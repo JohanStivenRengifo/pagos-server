@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"pagos/internal/domain"
 )
 
 const inboundMessageColumns = `
@@ -36,8 +37,18 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	var result IngestResult
 	err := s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
 		now := time.Now().UTC()
-		if err := expireIntents(ctx, tx, input.TenantID, now); err != nil {
+		var tenantStatus domain.TenantStatus
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&tenantStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantNotFound
+			}
 			return err
+		}
+		initialStatus := "UNMATCHED"
+		var initialReason any
+		if tenantStatus != domain.TenantActive {
+			initialStatus = "TENANT_SUSPENDED"
+			initialReason = "tenant is suspended"
 		}
 
 		var messageID any
@@ -50,15 +61,20 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 				(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
 				 from_address, to_addresses, message_date, amount_cents, account_suffix,
 				 payer_name, account_key, classification, parser_version, status, reason, raw_message)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'UNMATCHED', NULL, $16)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			ON CONFLICT DO NOTHING
 			RETURNING id`,
 			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
 			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
 			input.Payment.AmountCents, input.Payment.AccountSuffix, input.Payment.PayerName,
-			input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion, input.Raw,
+			input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion,
+			initialStatus, initialReason, input.Raw,
 		).Scan(&inboundID)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if tenantStatus != domain.TenantActive {
+				result = IngestResult{Status: "TENANT_SUSPENDED", Duplicate: true}
+				return nil
+			}
 			duplicate, err := existingIngestResult(ctx, tx, input.TenantID, input.Source, input.MessageID, input.BodyHash)
 			if err != nil {
 				return err
@@ -70,21 +86,63 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		if err != nil {
 			return fmt.Errorf("insert inbound message: %w", err)
 		}
+		if tenantStatus != domain.TenantActive {
+			result = IngestResult{Status: "TENANT_SUSPENDED"}
+			return nil
+		}
+		if err := expireIntents(ctx, tx, input.TenantID, now); err != nil {
+			return err
+		}
 
-		var accountCount int
+		var accountID string
+		var verified bool
 		if input.Payment.AccountKey != "" {
 			if err := tx.QueryRow(ctx, `
-				SELECT count(*) FROM tenant_accounts
-				WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
-				input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
+				SELECT id::text, verified FROM tenant_accounts
+				WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3
+				FOR UPDATE`, input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountID, &verified); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
-		if accountCount != 1 {
+		if accountID == "" {
 			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
 				return err
 			}
 			result = IngestResult{Status: "REJECTED_FOREIGN_ACCOUNT"}
+			return nil
+		}
+		if !verified {
+			var challengeID string
+			err := tx.QueryRow(ctx, `
+				SELECT id::text FROM account_verification_challenges
+				WHERE tenant_id=$1 AND account_id=$2 AND amount_cents=$3
+				  AND consumed_at IS NULL AND expires_at > now()
+				FOR UPDATE`, input.TenantID, accountID, input.Payment.AmountCents).Scan(&challengeID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if challengeID == "" {
+				if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='ACCOUNT_UNVERIFIED', reason='account ownership has not been verified' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
+					return err
+				}
+				result = IngestResult{Status: "ACCOUNT_UNVERIFIED"}
+				return nil
+			}
+			if _, err := tx.Exec(ctx, `UPDATE tenant_accounts SET verified=true, verified_at=$2 WHERE tenant_id=$1 AND id=$3`, input.TenantID, now, accountID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE account_verification_challenges SET consumed_at=$2 WHERE tenant_id=$1 AND id=$3 AND consumed_at IS NULL`, input.TenantID, now, challengeID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='ACCOUNT_VERIFIED', reason='account ownership verified' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
+				return err
+			}
+			if err := writeAuditTx(ctx, tx, input.TenantID, "tenant_account.verify", "tenant_account", accountID, map[string]any{
+				"challenge_id": challengeID, "inbound_message_id": inboundID,
+			}); err != nil {
+				return err
+			}
+			result = IngestResult{Status: "ACCOUNT_VERIFIED"}
 			return nil
 		}
 
@@ -205,6 +263,17 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 		messageID = input.MessageID
 	}
 	return s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
+		var tenantStatus domain.TenantStatus
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&tenantStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantNotFound
+			}
+			return err
+		}
+		if tenantStatus != domain.TenantActive {
+			input.Status = "TENANT_SUSPENDED"
+			input.Reason = "tenant is suspended"
+		}
 		var inboundID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO inbound_messages
@@ -326,7 +395,7 @@ func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (Inb
 
 func reviewStatus(status string) string {
 	switch status {
-	case "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED":
+	case "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED":
 		return status
 	default:
 		return "REVIEW"

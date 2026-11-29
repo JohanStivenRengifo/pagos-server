@@ -104,33 +104,21 @@ func (s *Store) ResolveAPIKey(ctx context.Context, key string) (APIKeyResolution
 var errAPIKeyNotResolved = errors.New("API key is no longer resolvable")
 
 func tenantByIDInTx(ctx context.Context, tx pgx.Tx, tenantID string) (Tenant, error) {
-	var tenant Tenant
-	var ttlSeconds, graceSeconds int64
-	err := tx.QueryRow(ctx, `
-		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
-			grace_window_seconds, email_provider, mail_policies
-		FROM tenants WHERE id=$1`, tenantID).Scan(
-		&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
-		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
-	)
+	tenant, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantColumns+` FROM tenants WHERE id=$1`, tenantID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, ErrTenantNotFound
 	}
 	if err != nil {
 		return Tenant{}, err
 	}
-	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
-	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	rows, err := tx.Query(ctx, `
-		SELECT id, tenant_id, bank, acct_last4, account_key
-		FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenantID)
+	rows, err := tx.Query(ctx, `SELECT `+tenantAccountColumns+` FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenantID)
 	if err != nil {
 		return Tenant{}, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var account TenantAccount
-		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key); err != nil {
+		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
 			return Tenant{}, err
 		}
 		tenant.Accounts = append(tenant.Accounts, account)

@@ -288,6 +288,7 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 	if err := repo.UpsertTenantAccount(ctx, tenantA.ID, "BANCOLOMBIA", "4321", "3000000000"); err != nil {
 		t.Fatalf("UpsertTenantAccount() error = %v", err)
 	}
+	verifyTestAccount(t, repo, tenantA.ID)
 	result, err := repo.IngestBankMessage(ctx, testBankMessage(tenantA.ID, "<rls-bank@example.com>", intent.ExpectedAmountCents, time.Now()))
 	if err != nil || result.Status != "MATCHED" || result.PaymentIntentID != intent.ID {
 		t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
@@ -463,7 +464,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant schema usage: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant table privileges: %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {

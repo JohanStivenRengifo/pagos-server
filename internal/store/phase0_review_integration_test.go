@@ -58,8 +58,17 @@ func TestEmptyKeyIsRejectedUntilAccountIsUpdated(t *testing.T) {
 	valid.BodyHash = sha256.Sum256([]byte("valid key body"))
 	valid.Payment.NormalizedBody = []byte("valid key body")
 	result, err = store.IngestBankMessage(ctx, valid)
+	if err != nil || result.Status != "ACCOUNT_UNVERIFIED" {
+		t.Fatalf("unverified updated-key ingest = %+v, %v", result, err)
+	}
+	verifyTestAccount(t, store, tenant.ID)
+	verified := testBankMessage(tenant.ID, "<verified-key@example.com>", 100001, time.Now())
+	verified.Payment.AccountSuffix = "1111"
+	verified.BodyHash = sha256.Sum256([]byte("verified key body"))
+	verified.Payment.NormalizedBody = []byte("verified key body")
+	result, err = store.IngestBankMessage(ctx, verified)
 	if err != nil || result.Status != "MATCHED" {
-		t.Fatalf("valid-key ingest = %+v, %v", result, err)
+		t.Fatalf("verified-key ingest = %+v, %v", result, err)
 	}
 }
 
@@ -72,6 +81,7 @@ func TestDistinctAuthenticMessagesRaceForOneIntent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifyTestAccount(t, store, tenant.ID)
 	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "race-order", 100000, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +157,7 @@ func TestLateClassificationByArrivalAndMessageDate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			verifyTestAccount(t, store, tenant.ID)
 			intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "late-order", 100000, 30*time.Minute)
 			if err != nil {
 				t.Fatal(err)

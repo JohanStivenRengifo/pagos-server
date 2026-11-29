@@ -16,6 +16,10 @@ type APIStore interface {
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)
 	UpdateMailPolicy(ctx context.Context, tenantID string, policies []domain.MailSenderPolicy) error
 	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
+	ListTenantAccounts(ctx context.Context, tenantID string) ([]domain.TenantAccount, error)
+	UpdateTenantLifecycle(ctx context.Context, tenantID string, input domain.TenantLifecycleUpdate) (domain.Tenant, error)
+	RotateInboundAddress(ctx context.Context, tenantID string, overlapSeconds int64) (string, error)
+	CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (domain.VerificationChallenge, error)
 	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (domain.PaymentIntent, error)
 	GetPaymentIntent(ctx context.Context, tenantID, id string) (domain.PaymentIntent, bool, error)
 	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]domain.PaymentIntent, error)
@@ -34,13 +38,19 @@ type APIStore interface {
 }
 
 type Server struct {
-	store      APIStore
-	adminToken string
-	metrics    *observability.MailMetrics
+	store                APIStore
+	adminToken           string
+	verificationMinCents int64
+	verificationMaxCents int64
+	metrics              *observability.MailMetrics
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
-	server := &Server{store: store, adminToken: adminToken}
+	return NewWithVerificationRange(store, adminToken, 100, 9999, metrics...)
+}
+
+func NewWithVerificationRange(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) http.Handler {
+	server := &Server{store: store, adminToken: adminToken, verificationMinCents: minAmountCents, verificationMaxCents: maxAmountCents}
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
 	}
@@ -49,6 +59,8 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 	mux.HandleFunc("POST /v1/admin/tenants", server.adminOnly(server.createTenant))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", server.adminOnly(server.updateMailPolicy))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/account", server.adminOnly(server.updateTenantAccount))
+	mux.HandleFunc("PATCH /v1/admin/tenants/{id}", server.adminOnly(server.updateTenantLifecycle))
+	mux.HandleFunc("POST /v1/admin/tenants/{id}/inbound-address/rotate", server.adminOnly(server.rotateInboundAddress))
 	mux.HandleFunc("GET /v1/admin/mail-metrics", server.adminOnly(server.mailMetrics))
 	mux.HandleFunc("POST /v1/payment-intents", server.tenantScope(domain.ScopeIntentsWrite, server.createPaymentIntent))
 	mux.HandleFunc("GET /v1/payment-intents", server.tenantScope(domain.ScopeIntentsRead, server.listPaymentIntents))
@@ -56,6 +68,8 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 	mux.HandleFunc("GET /v1/inbound-messages", server.tenantScope(domain.ScopeIntentsRead, server.listInboundMessages))
 	mux.HandleFunc("GET /v1/inbound-messages/{id}", server.tenantScope(domain.ScopeIntentsRead, server.getInboundMessage))
 	mux.HandleFunc("GET /v1/gmail-confirmation", server.tenantScope(domain.ScopeIntentsRead, server.gmailConfirmation))
+	mux.HandleFunc("GET /v1/accounts", server.tenantScope(domain.ScopeIntentsRead, server.listTenantAccounts))
+	mux.HandleFunc("POST /v1/accounts/{id}/verification-challenge", server.tenantAdminOnly(server.createVerificationChallenge))
 	mux.HandleFunc("GET /v1/api-keys", server.tenantAdminOnly(server.listAPIKeys))
 	mux.HandleFunc("POST /v1/api-keys", server.tenantAdminOnly(server.createAPIKey))
 	mux.HandleFunc("DELETE /v1/api-keys/{id}", server.tenantAdminOnly(server.revokeAPIKey))

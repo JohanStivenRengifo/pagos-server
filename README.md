@@ -32,7 +32,11 @@ $env:ADMIN_TOKEN = 'un-token-administrativo-de-al-menos-32-bytes'
 $env:HTTP_ADDR = ':8080'
 $env:SMTP_ADDR = ':25'
 $env:SMTP_DOMAIN = 'in.tudominio.co'
+$env:VERIFICATION_MIN_CENTS = '100'
+$env:VERIFICATION_MAX_CENTS = '9999'
 ```
+
+El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
 
 Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente.
 
@@ -104,11 +108,15 @@ Content-Type: application/json
 - `GET /v1/inbound-messages?status=REVIEW&limit=50&offset=0`
 - `GET /v1/inbound-messages/{id}`
 - `GET /v1/gmail-confirmation`
+- `GET /v1/accounts`
+- `POST /v1/accounts/{id}/verification-challenge`
 
 Administración:
 
 - `PUT /v1/admin/tenants/{id}/mail-policy`
 - `PUT /v1/admin/tenants/{id}/account`
+- `PATCH /v1/admin/tenants/{id}` (`status`, `plan`, `api_rate_limit`, `api_rate_window_seconds`)
+- `POST /v1/admin/tenants/{id}/inbound-address/rotate` (`overlap_seconds`, 0 por defecto)
 - `GET /v1/admin/mail-metrics`
 
 Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa. No hay endpoint público para aprobar revisiones.
@@ -154,12 +162,13 @@ está documentado en `docs/decisions/0001-api-key-hashing.md`.
 4. Consulta `GET /v1/gmail-confirmation` con la API key del tenant e introduce el código en Gmail.
 5. Crea un filtro con `from:alertasynotificaciones@notificacionesbancolombia.com` y acción “Reenviar a” la dirección secreta.
 6. Activa el reenvío de una copia.
+7. Solicita `POST /v1/accounts/{id}/verification-challenge` y realiza una transferencia auténtica por el monto exacto devuelto en centavos. La cuenta pasa a `verified` y el desafío se consume sin confirmar intents.
 
 El código de Gmail caduca a los 15 minutos. Solo se acepta si el mensaje directo tiene DKIM válido de `gmail.com`, remitente `forwarding-noreply@google.com` y los encabezados requeridos firmados.
 
 La allowlist bancaria por defecto admite los dominios `notificacionesbancolombia.com`, `an.notificacionesbancolombia.com` y `ayn.notificacionesbancolombia.com`, emparejados con DKIM `notificacionesbancolombia.com`. Se cambia sin recompilar con `PUT /v1/admin/tenants/{id}/mail-policy`. El dominio `d=` observado se registra en logs y en `/v1/admin/mail-metrics`.
 
-Las llaves aceptan letras, dígitos, guion bajo y un `@` inicial opcional; se normalizan a minúsculas. Los tenants existentes migrados con llave vacía quedan bloqueados hasta registrar la llave real con `PUT /v1/admin/tenants/{id}/account`. No hay fallback de conciliación solo por últimos cuatro dígitos.
+Las llaves aceptan letras, dígitos, guion bajo y un `@` inicial opcional; se normalizan a minúsculas. Las cuentas nuevas empiezan sin verificar; las existentes al aplicar la migración 007 quedan explícitamente confiables. Cambiar la llave de una cuenta exige una nueva verificación. No hay fallback de conciliación solo por últimos cuatro dígitos.
 
 ## Reglas de confirmación
 
@@ -170,12 +179,16 @@ Un correo se confirma automáticamente solo si:
 - `From`, `To`, `Date` y `Message-ID` están firmados.
 - El remitente es exactamente `alertasynotificaciones@notificacionesbancolombia.com`.
 - El `To` original contiene exactamente el correo registrado del tenant.
-- El sufijo de cuenta y la llave coinciden con una cuenta registrada del tenant.
+- El sufijo de cuenta y la llave coinciden con una cuenta registrada y verificada del tenant.
 - El monto y la fecha caen dentro de un intent pendiente.
 - El mensaje no es duplicado.
 - La plantilla es `RECEIVED_TRANSFER`; compras, retiros, transferencias salientes y cambios de clave son `IGNORED`.
 
-Si Gmail modifica el cuerpo, el resultado es `DKIM_BODY_MODIFIED` y nunca se confirma automáticamente. Los tenants Outlook/Hotmail reciben `outlook_warning` durante el onboarding. Los duplicados no crean otro evento. Los correos auténticos sin coincidencia quedan `UNMATCHED`; una cuenta o llave no registrada queda `REJECTED_FOREIGN_ACCOUNT`. Un fallo temporal de DNS devuelve `451` para permitir reintento, sin crear una revisión permanente.
+Si Gmail modifica el cuerpo, el resultado es `DKIM_BODY_MODIFIED` y nunca se confirma automáticamente. Los tenants Outlook/Hotmail reciben `outlook_warning` durante el onboarding. Los duplicados no crean otro evento. Los correos auténticos sin coincidencia quedan `UNMATCHED`; una cuenta o llave no registrada queda `REJECTED_FOREIGN_ACCOUNT`; una cuenta sin verificar queda `ACCOUNT_UNVERIFIED` y nunca confirma un pago. Un fallo temporal de DNS devuelve `451` para permitir reintento, sin crear una revisión permanente.
+
+Un tenant `SUSPENDED` recibe `403` en toda la API de tenant. El SMTP acepta el destinatario conocido, registra el correo como `TENANT_SUSPENDED` y no concilia. Los eventos pendientes de webhook quedan ocultos para el rol de aplicación hasta reactivar el tenant. `DELETED` es terminal y su dirección entrante deja de resolver.
+
+La rotación de dirección devuelve un nuevo secreto una sola vez y audita el cambio. Sin `overlap_seconds`, la anterior deja de resolver inmediatamente; un overlap explícito mantiene las anteriores válidas solo durante ese plazo. Los planes y cuotas por defecto son `FREE`, 60 solicitudes por 60 segundos.
 
 Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse. Un tenant puede configurar `grace_window_seconds: 0` explícitamente para desactivar la gracia.
 

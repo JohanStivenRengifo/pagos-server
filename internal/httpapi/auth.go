@@ -51,6 +51,10 @@ func (s *Server) tenantOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		if resolved.Tenant.Status != domain.TenantActive {
+			writeError(w, http.StatusForbidden, "tenant is suspended")
+			return
+		}
 		auth := tenantAuth{
 			Scopes: resolved.Scopes, UserID: resolved.UserID, Role: resolved.Role,
 		}

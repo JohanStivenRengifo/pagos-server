@@ -27,6 +27,7 @@ func phase0Fixture(t *testing.T, body string) testutil.SignedFixture {
 func phase0Repository() *fakeRepository {
 	return &fakeRepository{tenant: store.Tenant{
 		ID:              "tenant-1",
+		Status:          domain.TenantActive,
 		RegisteredEmail: registeredEmail,
 		AccountSuffix:   "1111",
 		EmailProvider:   "GMAIL",
@@ -34,7 +35,7 @@ func phase0Repository() *fakeRepository {
 			{FromDomain: "ayn.notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"},
 		},
 		Accounts: []domain.TenantAccount{
-			{ID: "account-1", TenantID: "tenant-1", Bank: "BANCOLOMBIA", Last4: "1111", Key: "3000000000"},
+			{ID: "account-1", TenantID: "tenant-1", Bank: "BANCOLOMBIA", Last4: "1111", Key: "3000000000", Verified: true},
 		},
 	}}
 }

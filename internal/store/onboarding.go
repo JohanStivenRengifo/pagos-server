@@ -1,0 +1,219 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"pagos/internal/domain"
+)
+
+const verificationChallengeTTL = 15 * time.Minute
+
+func (s *Store) ListTenantAccounts(ctx context.Context, tenantID string) ([]TenantAccount, error) {
+	accounts := make([]TenantAccount, 0)
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+tenantAccountColumns+` FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenantID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var account TenantAccount
+			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+				return err
+			}
+			accounts = append(accounts, account)
+		}
+		return rows.Err()
+	})
+	return accounts, err
+}
+
+func (s *Store) UpdateTenantLifecycle(ctx context.Context, tenantID string, input TenantLifecycleUpdate) (Tenant, error) {
+	if input.Status == nil && input.Plan == nil && input.APIRateLimit == nil && input.APIRateWindowSeconds == nil {
+		return Tenant{}, fmt.Errorf("%w: no tenant fields supplied", ErrInvalidInput)
+	}
+	if input.Status != nil && !input.Status.Valid() {
+		return Tenant{}, fmt.Errorf("%w: invalid tenant status", ErrInvalidInput)
+	}
+	var plan string
+	if input.Plan != nil {
+		plan = strings.ToUpper(strings.TrimSpace(*input.Plan))
+		if len(plan) < 1 || len(plan) > 32 {
+			return Tenant{}, fmt.Errorf("%w: invalid plan", ErrInvalidInput)
+		}
+		for _, r := range plan {
+			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+				return Tenant{}, fmt.Errorf("%w: invalid plan", ErrInvalidInput)
+			}
+		}
+	}
+	if input.APIRateLimit != nil && (*input.APIRateLimit < 1 || *input.APIRateLimit > 1000000) {
+		return Tenant{}, fmt.Errorf("%w: invalid API rate limit", ErrInvalidInput)
+	}
+	if input.APIRateWindowSeconds != nil && (*input.APIRateWindowSeconds < 1 || *input.APIRateWindowSeconds > 86400) {
+		return Tenant{}, fmt.Errorf("%w: invalid API rate window", ErrInvalidInput)
+	}
+	var planValue any
+	if input.Plan != nil {
+		planValue = plan
+	}
+	var tenant Tenant
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var currentStatus domain.TenantStatus
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&currentStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantNotFound
+			}
+			return err
+		}
+		if currentStatus == domain.TenantDeleted {
+			return fmt.Errorf("%w: deleted tenants cannot be changed", ErrInvalidInput)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE tenants
+			SET status=COALESCE($2, status), plan=COALESCE($3, plan),
+				api_rate_limit=COALESCE($4, api_rate_limit),
+				api_rate_window_seconds=COALESCE($5, api_rate_window_seconds)
+			WHERE id=$1`, tenantID, input.Status, planValue, input.APIRateLimit, input.APIRateWindowSeconds); err != nil {
+			return err
+		}
+		var err error
+		tenant, err = tenantByIDInTx(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		diff := map[string]any{}
+		if input.Status != nil {
+			diff["status"] = *input.Status
+		}
+		if input.Plan != nil {
+			diff["plan"] = plan
+		}
+		if input.APIRateLimit != nil {
+			diff["api_rate_limit"] = *input.APIRateLimit
+		}
+		if input.APIRateWindowSeconds != nil {
+			diff["api_rate_window_seconds"] = *input.APIRateWindowSeconds
+		}
+		return writeAuditTx(ctx, tx, tenantID, "tenant.update", "tenant", tenantID, diff)
+	})
+	return tenant, err
+}
+
+func (s *Store) RotateInboundAddress(ctx context.Context, tenantID string, overlapSeconds int64) (string, error) {
+	if overlapSeconds < 0 || overlapSeconds > 86400 {
+		return "", fmt.Errorf("%w: overlap must be between 0 and 86400 seconds", ErrInvalidInput)
+	}
+	token, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(token))
+	var address string
+	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var status domain.TenantStatus
+		var inboundDomain string
+		if err := tx.QueryRow(ctx, `SELECT status, inbound_domain FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status, &inboundDomain); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantNotFound
+			}
+			return err
+		}
+		if status == domain.TenantDeleted {
+			return fmt.Errorf("%w: deleted tenant cannot rotate its inbound address", ErrInvalidInput)
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE inbound_addresses
+			SET revoked_at=now() + ($2::bigint * interval '1 second')
+			WHERE tenant_id=$1 AND (revoked_at IS NULL OR revoked_at > now())`, tenantID, overlapSeconds)
+		if err != nil {
+			return err
+		}
+		var addressID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO inbound_addresses (tenant_id, token_hash) VALUES ($1, $2)
+			RETURNING id::text`, tenantID, hash[:]).Scan(&addressID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tenants SET inbound_token_hash=$2 WHERE id=$1`, tenantID, hash[:]); err != nil {
+			return err
+		}
+		if err := writeAuditTx(ctx, tx, tenantID, "tenant.inbound_address.rotate", "tenant", tenantID, map[string]any{
+			"new_address_id": addressID, "overlap_seconds": overlapSeconds, "revoked_address_count": tag.RowsAffected(),
+		}); err != nil {
+			return err
+		}
+		address = "t_" + token + "@" + inboundDomain
+		return nil
+	})
+	return address, err
+}
+
+func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (VerificationChallenge, error) {
+	amount, err := randomVerificationAmount(minAmountCents, maxAmountCents)
+	if err != nil {
+		return VerificationChallenge{}, err
+	}
+	now := time.Now().UTC()
+	challenge := VerificationChallenge{
+		TenantID: tenantID, AccountID: accountID, AmountCents: amount, CreatedAt: now, ExpiresAt: now.Add(verificationChallengeTTL),
+	}
+	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var status domain.TenantStatus
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantAccountNotFound
+			}
+			return err
+		}
+		if status != domain.TenantActive {
+			return ErrTenantSuspended
+		}
+		var verified bool
+		if err := tx.QueryRow(ctx, `SELECT verified FROM tenant_accounts WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, accountID).Scan(&verified); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantAccountNotFound
+			}
+			return err
+		}
+		if verified {
+			return ErrAccountAlreadyVerified
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO account_verification_challenges (tenant_id, account_id, amount_cents, expires_at)
+			VALUES ($1, $2, $3, $4)
+			RETURNING id::text`, tenantID, accountID, amount, challenge.ExpiresAt).Scan(&challenge.ID); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_active_account_verification_challenge" {
+				return ErrVerificationChallengeExists
+			}
+			return err
+		}
+		return writeAuditTx(ctx, tx, tenantID, "tenant_account.verification_challenge.create", "tenant_account", accountID, map[string]any{
+			"amount_cents": amount, "expires_at": challenge.ExpiresAt,
+		})
+	})
+	return challenge, err
+}
+
+func randomVerificationAmount(minAmountCents, maxAmountCents int64) (int64, error) {
+	if minAmountCents < 1 || maxAmountCents < minAmountCents {
+		return 0, fmt.Errorf("%w: invalid verification amount range", ErrInvalidInput)
+	}
+	span := new(big.Int).Sub(big.NewInt(maxAmountCents), big.NewInt(minAmountCents))
+	span.Add(span, big.NewInt(1))
+	offset, err := rand.Int(rand.Reader, span)
+	if err != nil {
+		return 0, fmt.Errorf("generate verification amount: %w", err)
+	}
+	return new(big.Int).Add(big.NewInt(minAmountCents), offset).Int64(), nil
+}
