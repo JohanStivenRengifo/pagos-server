@@ -102,6 +102,74 @@ func TestIngestBankMessageMatchesWithinCreationSecond(t *testing.T) {
 	}
 }
 
+func TestIngestBankMessageLateMatchesWithinGrace(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000",
+		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "late", 100000, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET created_at=now()-interval '31 minutes', expires_at=now()-interval '1 minute', grace_until=now()+interval '59 minutes'
+		WHERE id=$1`, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	input := testBankMessage(tenant.ID, "<late-31@example.com>", intent.ExpectedAmountCents, time.Now())
+	result, err := store.IngestBankMessage(ctx, input)
+	if err != nil || result.Status != "LATE_MATCHED" || result.PaymentIntentID != intent.ID {
+		t.Fatalf("late ingest = %+v, %v", result, err)
+	}
+	got, _, err := store.GetPaymentIntent(ctx, tenant.ID, intent.ID)
+	if err != nil || got.Status != "LATE_MATCHED" {
+		t.Fatalf("late intent = %+v, %v", got, err)
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE payment_intent_id=$1 AND type='payment.late_matched'`, intent.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("late outbox count = %d", count)
+	}
+}
+
+func TestIngestBankMessageDoesNotMatchAfterGrace(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000",
+		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "too-late", 100000, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET created_at=now()-interval '3 hours', expires_at=now()-interval '2 hours', grace_until=now()-interval '1 hour'
+		WHERE id=$1`, intent.ID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.IngestBankMessage(ctx, testBankMessage(tenant.ID, "<after-grace@example.com>", intent.ExpectedAmountCents, time.Now()))
+	if err != nil || result.Status != "UNMATCHED" {
+		t.Fatalf("after-grace ingest = %+v, %v", result, err)
+	}
+	got, _, err := store.GetPaymentIntent(ctx, tenant.ID, intent.ID)
+	if err != nil || got.Status != "EXPIRED" {
+		t.Fatalf("after-grace intent = %+v, %v", got, err)
+	}
+}
+
 func TestIngestBankMessageDeduplicatesByMessageIDAndBody(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

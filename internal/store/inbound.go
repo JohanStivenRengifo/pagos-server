@@ -94,9 +94,9 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM payment_intents
+		SELECT id, expires_at FROM payment_intents
 		WHERE tenant_id=$1 AND expected_amount_cents=$2 AND status='PENDING'
-		  AND date_trunc('second', created_at) <= $3 AND expires_at >= $3 AND expires_at > $4
+		  AND date_trunc('second', created_at) <= $3 AND grace_until >= $3 AND grace_until > $4
 		ORDER BY created_at
 		LIMIT 2
 		FOR UPDATE`, input.TenantID, input.Payment.AmountCents, input.Payment.Date, now)
@@ -104,13 +104,16 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		return IngestResult{}, err
 	}
 	var intentIDs []string
+	var intentExpiries []time.Time
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var expiresAt time.Time
+		if err := rows.Scan(&id, &expiresAt); err != nil {
 			rows.Close()
 			return IngestResult{}, err
 		}
 		intentIDs = append(intentIDs, id)
+		intentExpiries = append(intentExpiries, expiresAt)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -134,10 +137,15 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 
 	intentID := intentIDs[0]
 	paidAt := time.Now().UTC()
+	late := paidAt.After(intentExpiries[0]) || input.Payment.Date.After(intentExpiries[0])
+	intentStatus, inboundStatus, eventType := "PAID", "MATCHED", "payment.confirmed"
+	if late {
+		intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", "payment.late_matched"
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE payment_intents
-		SET status='PAID', paid_at=$2, matched_message_id=$3
-		WHERE id=$1 AND status='PENDING'`, intentID, paidAt, inboundID); err != nil {
+		SET status=$2, paid_at=$3, matched_message_id=$4
+		WHERE id=$1 AND status='PENDING'`, intentID, intentStatus, paidAt, inboundID); err != nil {
 		return IngestResult{}, err
 	}
 	payload, err := json.Marshal(struct {
@@ -150,20 +158,20 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
-		VALUES ($1, $2, 'payment.confirmed', $3)
-		ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload); err != nil {
+		VALUES ($1, $2, $4, $3)
+		ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload, eventType); err != nil {
 		return IngestResult{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE inbound_messages
-		SET status='MATCHED', matched_payment_intent_id=$2
-		WHERE id=$1`, inboundID, intentID); err != nil {
+		SET status=$2, matched_payment_intent_id=$3
+		WHERE id=$1`, inboundID, inboundStatus, intentID); err != nil {
 		return IngestResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return IngestResult{}, err
 	}
-	return IngestResult{Status: "MATCHED", PaymentIntentID: intentID}, nil
+	return IngestResult{Status: inboundStatus, PaymentIntentID: intentID}, nil
 }
 
 func existingIngestResult(ctx context.Context, tx pgx.Tx, source, messageID string, bodyHash [32]byte) (IngestResult, error) {
