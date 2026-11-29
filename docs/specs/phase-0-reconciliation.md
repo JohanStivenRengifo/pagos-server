@@ -28,7 +28,9 @@ RLS, usuarios/memberships, nuevas API keys, suspensión, webhooks salientes, cif
 - `expires_in_seconds=0` o ausente usa el TTL del tenant; un valor positivo explícito lo sobrescribe.
 - Un match es tardío si llega después de `expires_at` o la fecha del correo cae después de `expires_at`, siempre dentro de `grace_until`.
 - `tenant_accounts` no tiene verificación todavía; se añadirá en Fase 1. En Fase 0 “registrada” es suficiente.
-- La llave se normaliza a minúsculas para comparar; se conserva el valor original para mostrar.
+- La llave se normaliza a minúsculas con una gramática compartida entre registro y parser.
+- `grace_window_seconds: 0` explícito desactiva la gracia; ausente usa 3600 s.
+- Tenants migrados con llave vacía fallan cerrado hasta poblarla con `PUT /v1/admin/tenants/{id}/account`.
 - Outlook/Hotmail se detecta por `email_provider` del tenant y se expone `outlook_warning` en onboarding; no se relaja DKIM.
 - La métrica es un contador en proceso protegido por atomic, expuesto solo a administración. No se añade dependencia de métricas.
 

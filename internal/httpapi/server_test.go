@@ -26,6 +26,7 @@ type fakeStore struct {
 	gmailCode        string
 	gmailOK          bool
 	mailPolicies     map[string][]store.MailSenderPolicy
+	accountKeys      map[string]string
 	metrics          *observability.MailMetrics
 }
 
@@ -44,6 +45,7 @@ func newFakeStore() *fakeStore {
 		gmailCode:    "12345678",
 		gmailOK:      true,
 		mailPolicies: make(map[string][]store.MailSenderPolicy),
+		accountKeys:  make(map[string]string),
 		metrics:      observability.NewMailMetrics(),
 	}
 }
@@ -65,6 +67,11 @@ func (f *fakeStore) CreateTenant(_ context.Context, input store.NewTenant) (stor
 
 func (f *fakeStore) UpdateMailPolicy(_ context.Context, tenantID string, policies []store.MailSenderPolicy) error {
 	f.mailPolicies[tenantID] = policies
+	return nil
+}
+
+func (f *fakeStore) UpsertTenantAccount(_ context.Context, tenantID, bank, last4, key string) error {
+	f.accountKeys[tenantID] = key
 	return nil
 }
 
@@ -299,6 +306,36 @@ func TestMailPolicyAndMetricsEndpoints(t *testing.T) {
 	response = request(t, handler, http.MethodGet, "/v1/admin/mail-metrics", admin, "")
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "notificacionesbancolombia.com") {
 		t.Fatalf("metrics status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestAdminOnlyEndpointsRejectNonAdminCredentials(t *testing.T) {
+	fake := newFakeStore()
+	admin := "admin-token-1234567890123456789012"
+	handler := New(fake, admin, fake.metrics)
+	for _, path := range []string{"/v1/admin/mail-metrics", "/v1/admin/tenants/11111111-1111-4111-8111-111111111111/mail-policy"} {
+		for _, token := range []string{"", "wrong", "key-a"} {
+			method := http.MethodGet
+			body := ""
+			if strings.HasSuffix(path, "/mail-policy") {
+				method = http.MethodPut
+				body = `{"policies":[{"from_domain":"ayn.notificacionesbancolombia.com","dkim_domain":"notificacionesbancolombia.com"}]}`
+			}
+			if response := request(t, handler, method, path, token, body); response.Code != http.StatusUnauthorized {
+				t.Fatalf("path=%s token=%q status=%d", path, token, response.Code)
+			}
+		}
+	}
+}
+
+func TestAdminAccountEndpointUpdatesRegisteredKey(t *testing.T) {
+	fake := newFakeStore()
+	admin := "admin-token-1234567890123456789012"
+	handler := New(fake, admin)
+	body := `{"bank":"BANCOLOMBIA","acct_last4":"1111","account_key":"3000000000"}`
+	response := request(t, handler, http.MethodPut, "/v1/admin/tenants/11111111-1111-4111-8111-111111111111/account", admin, body)
+	if response.Code != http.StatusOK || fake.accountKeys["11111111-1111-4111-8111-111111111111"] != "3000000000" {
+		t.Fatalf("status=%d keys=%+v", response.Code, fake.accountKeys)
 	}
 }
 

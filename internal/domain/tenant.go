@@ -32,7 +32,7 @@ type NewTenant struct {
 	AccountKey         string
 	InboundDomain      string
 	IntentTTLSeconds   int64
-	GraceWindowSeconds int64
+	GraceWindowSeconds *int64
 	EmailProvider      string
 	MailPolicies       []MailSenderPolicy
 }

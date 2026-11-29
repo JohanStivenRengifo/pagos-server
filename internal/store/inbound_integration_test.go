@@ -107,7 +107,7 @@ func TestIngestBankMessageLateMatchesWithinGrace(t *testing.T) {
 	ctx := context.Background()
 	tenant, err := store.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000",
-		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: 3600,
+		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: int64Pointer(3600),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestIngestBankMessageDoesNotMatchAfterGrace(t *testing.T) {
 	ctx := context.Background()
 	tenant, err := store.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000",
-		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: 3600,
+		InboundDomain: "in.example.com", IntentTTLSeconds: 1800, GraceWindowSeconds: int64Pointer(3600),
 	})
 	if err != nil {
 		t.Fatal(err)

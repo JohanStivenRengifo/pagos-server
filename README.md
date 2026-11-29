@@ -108,6 +108,7 @@ Content-Type: application/json
 Administración:
 
 - `PUT /v1/admin/tenants/{id}/mail-policy`
+- `PUT /v1/admin/tenants/{id}/account`
 - `GET /v1/admin/mail-metrics`
 
 Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa. No hay endpoint público para aprobar revisiones.
@@ -125,6 +126,8 @@ El código de Gmail caduca a los 15 minutos. Solo se acepta si el mensaje direct
 
 La allowlist bancaria por defecto admite los dominios `notificacionesbancolombia.com`, `an.notificacionesbancolombia.com` y `ayn.notificacionesbancolombia.com`, emparejados con DKIM `notificacionesbancolombia.com`. Se cambia sin recompilar con `PUT /v1/admin/tenants/{id}/mail-policy`. El dominio `d=` observado se registra en logs y en `/v1/admin/mail-metrics`.
 
+Las llaves aceptan letras, dígitos, guion bajo y un `@` inicial opcional; se normalizan a minúsculas. Los tenants existentes migrados con llave vacía quedan bloqueados hasta registrar la llave real con `PUT /v1/admin/tenants/{id}/account`. No hay fallback de conciliación solo por últimos cuatro dígitos.
+
 ## Reglas de confirmación
 
 Un correo se confirma automáticamente solo si:
@@ -141,7 +144,7 @@ Un correo se confirma automáticamente solo si:
 
 Si Gmail modifica el cuerpo, el resultado es `DKIM_BODY_MODIFIED` y nunca se confirma automáticamente. Los tenants Outlook/Hotmail reciben `outlook_warning` durante el onboarding. Los duplicados no crean otro evento. Los correos auténticos sin coincidencia quedan `UNMATCHED`; una cuenta o llave no registrada queda `REJECTED_FOREIGN_ACCOUNT`. Un fallo temporal de DNS devuelve `451` para permitir reintento, sin crear una revisión permanente.
 
-Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse.
+Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse. Un tenant puede configurar `grace_window_seconds: 0` explícitamente para desactivar la gracia.
 
 El SMTP limita la ingesta a 10 mensajes por minuto por tenant y 30 por minuto por IP. La evidencia `REVIEW` tiene una cuota de 64 MiB por tenant; al superarla, el SMTP responde `552`.
 

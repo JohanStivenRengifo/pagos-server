@@ -127,6 +127,29 @@ func TestPhase0ServiceDistinguishesOutlookBodyModification(t *testing.T) {
 	}
 }
 
+func TestPhase0ServiceFailsClosedWithoutRegisteredKey(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		accounts []domain.TenantAccount
+	}{
+		{"no accounts loaded", nil},
+		{"empty registered key", []domain.TenantAccount{{Bank: "BANCOLOMBIA", Last4: "1111", Key: ""}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := phase0Fixture(t, a1Body)
+			repo := phase0Repository()
+			repo.tenant.Accounts = tt.accounts
+			service := NewService(repo, fixture.LookupTXT)
+			if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
+				t.Fatal(err)
+			}
+			if len(repo.ingested) != 0 || len(repo.reviews) != 1 || repo.reviews[0].Status != "REJECTED_FOREIGN_ACCOUNT" {
+				t.Fatalf("ingested=%d reviews=%+v", len(repo.ingested), repo.reviews)
+			}
+		})
+	}
+}
+
 func TestPhase0ServiceRecordsMailMetrics(t *testing.T) {
 	fixture := phase0Fixture(t, a1Body)
 	repo := phase0Repository()

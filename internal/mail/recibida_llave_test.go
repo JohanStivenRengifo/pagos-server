@@ -11,6 +11,8 @@ import (
 	"pagos/internal/domain"
 )
 
+const receivedA1Text = "Bancolombia: Johan, recibiste una transferencia de PAGADOR UNO EJEMPLO por $12,000.00 en tu cuenta *1111 conectada a la llave 3000000000 el 25/11/26 a las 22:15. Con llaves es de una y gratis. Dudas al 018000912345."
+
 func loadReceivedKeyFixture(t *testing.T, name string) *mail.Message {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/recibida-llave/" + name + ".eml")
@@ -71,6 +73,15 @@ func TestRecibidaLlaveV1ExplicitlyIgnoresOtherTemplates(t *testing.T) {
 				t.Fatalf("ignored template produced payment fields: %+v", got)
 			}
 		})
+	}
+}
+
+func TestRecibidaLlaveV1RejectsMultipleTransferBlocks(t *testing.T) {
+	msg := loadReceivedKeyFixture(t, "A1")
+	body := `<html><body><table><tr><td><b>` + receivedA1Text + `</b></td></tr><tr><td><b>` + receivedA1Text + `</b></td></tr></table></body></html>`
+	msg.Body = io.NopCloser(bytes.NewBufferString(body))
+	if _, err := NewBancolombiaRecibidaLlaveV1().Parse(msg); err == nil {
+		t.Fatal("Parse() accepted multiple received-transfer blocks")
 	}
 }
 

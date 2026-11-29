@@ -58,9 +58,8 @@ func signedBank(t *testing.T, to, body string, keys []string) testutil.SignedFix
 }
 
 func TestServiceConfirmsOnlyFullyMatchingAuthenticatedMail(t *testing.T) {
-	fixture := signedBank(t, registeredEmail, "Monto: $100.000,00\nCuenta destino: 4321\n",
-		[]string{"from", "to", "date", "message-id"})
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	fixture := phase0Fixture(t, a1Body)
+	repo := phase0Repository()
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
@@ -70,7 +69,7 @@ func TestServiceConfirmsOnlyFullyMatchingAuthenticatedMail(t *testing.T) {
 		t.Fatalf("ingested=%d reviews=%d", len(repo.ingested), len(repo.reviews))
 	}
 	payment := repo.ingested[0].Payment
-	if payment.AmountCents != 10000000 || payment.AccountSuffix != "4321" {
+	if payment.AmountCents != 1200000 || payment.AccountSuffix != "1111" || payment.AccountKey != "3000000000" {
 		t.Fatalf("parsed payment = %+v", payment)
 	}
 }
@@ -125,9 +124,8 @@ func TestServiceReviewsModifiedBody(t *testing.T) {
 }
 
 func TestServiceLeavesDateWindowMatchingToStore(t *testing.T) {
-	fixture := signedBank(t, registeredEmail, "Monto: $100.000,00\nCuenta destino: 4321",
-		[]string{"from", "to", "date", "message-id"})
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	fixture := phase0Fixture(t, a1Body)
+	repo := phase0Repository()
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
@@ -155,8 +153,7 @@ func TestServiceCapturesAuthenticatedGmailConfirmation(t *testing.T) {
 }
 
 func TestServiceRetriesAfterTemporaryDKIMFailure(t *testing.T) {
-	fixture := signedBank(t, registeredEmail, "Monto: $100.000,00\nCuenta destino: 4321",
-		[]string{"from", "to", "date", "message-id"})
+	fixture := phase0Fixture(t, a1Body)
 	calls := 0
 	lookup := func(name string) ([]string, error) {
 		calls++
@@ -165,7 +162,7 @@ func TestServiceRetriesAfterTemporaryDKIMFailure(t *testing.T) {
 		}
 		return fixture.LookupTXT(name)
 	}
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	repo := phase0Repository()
 	service := NewService(repo, lookup)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); !errors.Is(err, pagosmail.ErrTemporaryAuthentication) {
@@ -199,10 +196,10 @@ func TestServiceReviewsForgedGmailConfirmation(t *testing.T) {
 }
 
 func TestServiceReturnsRepositoryFailures(t *testing.T) {
-	fixture := signedBank(t, registeredEmail, "Monto: $100.000,00\nCuenta destino: 4321",
-		[]string{"from", "to", "date", "message-id"})
+	fixture := phase0Fixture(t, a1Body)
 	want := errors.New("database unavailable")
-	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", RegisteredEmail: registeredEmail, AccountSuffix: "4321"}, ingestErr: want}
+	repo := phase0Repository()
+	repo.ingestErr = want
 	service := NewService(repo, fixture.LookupTXT)
 
 	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); !errors.Is(err, want) {

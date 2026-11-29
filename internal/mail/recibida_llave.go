@@ -19,7 +19,7 @@ func NewBancolombiaRecibidaLlaveV1() domain.Parser { return bancolombiaRecibidaL
 
 func (bancolombiaRecibidaLlaveV1) Version() string { return "bancolombia/recibida-llave/v1" }
 
-var receivedTransferPattern = regexp.MustCompile(`(?i)^Bancolombia:\s*.+?,\s*recibiste una transferencia de\s+(.+?)\s+por\s+\$([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?)\s+en tu cuenta\s+\*([0-9]{4})\s+conectada a la llave\s+(@?[a-z0-9_]+)\s+el\s+([0-9]{2}/[0-9]{2}/[0-9]{2})\s+a las\s+([0-9]{2}:[0-9]{2})`)
+var receivedTransferPattern = regexp.MustCompile(`(?i)Bancolombia:\s*.+?,\s*recibiste una transferencia de\s+(.+?)\s+por\s+\$([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?)\s+en tu cuenta\s+\*([0-9]{4})\s+conectada a la llave\s+(@?[a-z0-9_]+)\s+el\s+([0-9]{2}/[0-9]{2}/[0-9]{2})\s+a las\s+([0-9]{2}:[0-9]{2})`)
 
 func (bancolombiaRecibidaLlaveV1) Parse(msg *mail.Message) (domain.ParsedTransfer, error) {
 	normalized, err := NormalizeBody(msg)
@@ -42,10 +42,11 @@ func (bancolombiaRecibidaLlaveV1) Parse(msg *mail.Message) (domain.ParsedTransfe
 		}
 	}
 
-	match := receivedTransferPattern.FindStringSubmatch(text)
-	if match == nil {
-		return domain.ParsedTransfer{}, errors.New("unrecognized Bancolombia template")
+	matches := receivedTransferPattern.FindAllStringSubmatch(text, -1)
+	if len(matches) != 1 {
+		return domain.ParsedTransfer{}, fmt.Errorf("expected exactly one received-transfer block, got %d", len(matches))
 	}
+	match := matches[0]
 	amount, err := parseReceivedKeyAmount(match[2])
 	if err != nil {
 		return domain.ParsedTransfer{}, err
@@ -58,10 +59,14 @@ func (bancolombiaRecibidaLlaveV1) Parse(msg *mail.Message) (domain.ParsedTransfe
 	if err != nil {
 		return domain.ParsedTransfer{}, fmt.Errorf("parse transfer date/time: %w", err)
 	}
+	accountKey, err := domain.NormalizeAccountKey(match[4])
+	if err != nil {
+		return domain.ParsedTransfer{}, err
+	}
 	result.PayerName = strings.TrimSpace(match[1])
 	result.AmountCents = amount
 	result.AccountSuffix = match[3]
-	result.AccountKey = strings.ToLower(match[4])
+	result.AccountKey = accountKey
 	result.Date = occurredAt.UTC()
 	result.Classification = domain.ReceivedTransfer
 	return result, nil

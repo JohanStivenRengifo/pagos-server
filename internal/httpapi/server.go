@@ -14,6 +14,7 @@ type APIStore interface {
 	TenantByAPIKey(ctx context.Context, key string) (domain.Tenant, bool, error)
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)
 	UpdateMailPolicy(ctx context.Context, tenantID string, policies []domain.MailSenderPolicy) error
+	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
 	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (domain.PaymentIntent, error)
 	GetPaymentIntent(ctx context.Context, tenantID, id string) (domain.PaymentIntent, bool, error)
 	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]domain.PaymentIntent, error)
@@ -37,6 +38,7 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 	mux.HandleFunc("GET /v1/health", server.health)
 	mux.HandleFunc("POST /v1/admin/tenants", server.adminOnly(server.createTenant))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", server.adminOnly(server.updateMailPolicy))
+	mux.HandleFunc("PUT /v1/admin/tenants/{id}/account", server.adminOnly(server.updateTenantAccount))
 	mux.HandleFunc("GET /v1/admin/mail-metrics", server.adminOnly(server.mailMetrics))
 	mux.HandleFunc("POST /v1/payment-intents", server.tenantOnly(server.createPaymentIntent))
 	mux.HandleFunc("GET /v1/payment-intents", server.tenantOnly(server.listPaymentIntents))

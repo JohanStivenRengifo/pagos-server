@@ -15,7 +15,7 @@ func TestTenantPolicyAndRegisteredAccounts(t *testing.T) {
 		AccountKey:         "3000000000",
 		InboundDomain:      "in.example.com",
 		IntentTTLSeconds:   900,
-		GraceWindowSeconds: 1200,
+		GraceWindowSeconds: int64Pointer(1200),
 		EmailProvider:      "OUTLOOK",
 		MailPolicies: []MailSenderPolicy{
 			{FromDomain: "ayn.notificacionesbancolombia.com", DKIMDomain: "notificacionesbancolombia.com"},
@@ -79,7 +79,7 @@ func TestAmountRemainsReservedDuringGrace(t *testing.T) {
 		AccountKey:         "3000000000",
 		InboundDomain:      "in.example.com",
 		IntentTTLSeconds:   5,
-		GraceWindowSeconds: 60,
+		GraceWindowSeconds: int64Pointer(60),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,12 @@ func TestAmountRemainsReservedDuringGrace(t *testing.T) {
 	if expiresFor < 4990*time.Millisecond || expiresFor > 5*time.Second || graceFor < 59990*time.Millisecond || graceFor > 60*time.Second {
 		t.Fatalf("unexpected windows: expires=%v grace=%v", expiresFor, graceFor)
 	}
-	time.Sleep(10 * time.Millisecond)
+	if _, err := store.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET created_at=now()-interval '10 seconds', expires_at=now()-interval '5 seconds', grace_until=now()+interval '55 seconds'
+		WHERE id=$1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
 	second, err := store.CreatePaymentIntent(ctx, tenant.ID, "second", 100000, 0)
 	if err != nil {
 		t.Fatalf("CreatePaymentIntent() within grace error = %v", err)

@@ -25,8 +25,14 @@ type createTenantRequest struct {
 	AccountKey         string `json:"account_key"`
 	InboundDomain      string `json:"inbound_domain"`
 	IntentTTLSeconds   int64  `json:"intent_ttl_seconds"`
-	GraceWindowSeconds int64  `json:"grace_window_seconds"`
+	GraceWindowSeconds *int64 `json:"grace_window_seconds"`
 	EmailProvider      string `json:"email_provider"`
+}
+
+type updateTenantAccountRequest struct {
+	Bank       string `json:"bank"`
+	AcctLast4  string `json:"acct_last4"`
+	AccountKey string `json:"account_key"`
 }
 
 type updateMailPolicyRequest struct {
@@ -131,6 +137,33 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		APIKey:          created.APIKey,
 		OutlookWarning:  strings.EqualFold(created.EmailProvider, "OUTLOOK"),
 	})
+}
+
+func (s *Server) updateTenantAccount(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("id")
+	if !validUUID(tenantID) {
+		writeError(w, http.StatusBadRequest, "invalid tenant UUID")
+		return
+	}
+	var input updateTenantAccountRequest
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	err := s.store.UpsertTenantAccount(r.Context(), tenantID, input.Bank, input.AcctLast4, input.AccountKey)
+	if errors.Is(err, store.ErrInvalidInput) {
+		writeError(w, http.StatusBadRequest, "invalid bank account")
+		return
+	}
+	if errors.Is(err, store.ErrTenantNotFound) {
+		writeError(w, http.StatusNotFound, "tenant not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not update bank account")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
 func (s *Server) updateMailPolicy(w http.ResponseWriter, r *http.Request) {

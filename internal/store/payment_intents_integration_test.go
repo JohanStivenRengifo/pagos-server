@@ -123,7 +123,7 @@ func TestCreatePaymentIntentRejectsInvalidInput(t *testing.T) {
 func TestExpiredIntentReleasesAmount(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com", GraceWindowSeconds: 1})
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com", GraceWindowSeconds: int64Pointer(1)})
 	if err != nil {
 		t.Fatal(err)
 	}

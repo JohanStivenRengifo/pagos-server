@@ -60,6 +60,7 @@ func TestBancolombiaV1ParsesAccountSuffix(t *testing.T) {
 func TestBancolombiaV1RejectsAmbiguousOrMissingValues(t *testing.T) {
 	tests := map[string]string{
 		"ambiguous comma":       "Monto: $1,234\nCuenta destino: 4321",
+		"US style reserved":     "Monto: $12,000.00\nCuenta destino: 4321",
 		"trailing separator":    "Monto: $1.234,\nCuenta destino: 4321",
 		"space separator":       "Monto: $1.234 ,\nCuenta destino: 4321",
 		"trailing letters":      "Monto: $1.234abc\nCuenta destino: 4321",

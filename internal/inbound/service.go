@@ -48,7 +48,7 @@ func NewService(repo Repository, lookup pagosmail.LookupTXT) *Service {
 	return &Service{
 		repo:    repo,
 		lookup:  lookup,
-		parsers: []domain.Parser{pagosmail.NewBancolombiaRecibidaLlaveV1(), pagosmail.NewBancolombiaV1()},
+		parsers: []domain.Parser{pagosmail.NewBancolombiaRecibidaLlaveV1()},
 		metrics: observability.NewMailMetrics(),
 		logger:  slog.Default(),
 	}
@@ -162,8 +162,8 @@ func effectivePolicies(policies []domain.MailSenderPolicy) []domain.MailSenderPo
 }
 
 func tenantAccountMatches(tenant store.Tenant, last4, key string) bool {
-	if len(tenant.Accounts) == 0 {
-		return strings.EqualFold(last4, tenant.AccountSuffix)
+	if key == "" {
+		return false
 	}
 	for _, account := range tenant.Accounts {
 		if account.Bank == "BANCOLOMBIA" && account.Last4 == last4 && strings.EqualFold(account.Key, key) {

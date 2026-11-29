@@ -11,6 +11,7 @@ type TenantRepository interface {
 	TenantByInboundAddress(ctx context.Context, address string) (Tenant, bool, error)
 	CreateTenant(ctx context.Context, input NewTenant) (CreatedTenant, error)
 	UpdateMailPolicy(ctx context.Context, tenantID string, policies []MailSenderPolicy) error
+	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
 }
 
 type PaymentRepository interface {

@@ -99,6 +99,9 @@ func parseAmount(value string) (int64, error) {
 	integerPart, fraction := value, ""
 	switch {
 	case dots > 0 && commas > 0:
+		if strings.Contains(value, ",") && strings.LastIndex(value, ".") > strings.LastIndex(value, ",") {
+			return 0, fmt.Errorf("US-style amount belongs to a template-specific parser: %q", value)
+		}
 		decimalAt := strings.LastIndexAny(value, ".,")
 		decimal := value[decimalAt]
 		integerPart = value[:decimalAt]

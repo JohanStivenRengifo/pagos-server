@@ -77,11 +77,13 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	}
 
 	var accountCount int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM tenant_accounts
-		WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
-		input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
-		return IngestResult{}, err
+	if input.Payment.AccountKey != "" {
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM tenant_accounts
+			WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
+			input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
+			return IngestResult{}, err
+		}
 	}
 	if accountCount != 1 {
 		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1`, inboundID); err != nil {
@@ -142,11 +144,21 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	if late {
 		intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", "payment.late_matched"
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE payment_intents
 		SET status=$2, paid_at=$3, matched_message_id=$4
-		WHERE id=$1 AND status='PENDING'`, intentID, intentStatus, paidAt, inboundID); err != nil {
+		WHERE id=$1 AND status='PENDING'`, intentID, intentStatus, paidAt, inboundID)
+	if err != nil {
 		return IngestResult{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason='intent was already matched' WHERE id=$1`, inboundID); err != nil {
+			return IngestResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return IngestResult{}, err
+		}
+		return IngestResult{Status: "UNMATCHED"}, nil
 	}
 	payload, err := json.Marshal(struct {
 		PaymentIntentID string    `json:"payment_intent_id"`

@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"pagos/internal/domain"
 )
 
 const (
@@ -37,9 +39,9 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	if len(input.AccountSuffix) != 4 || !onlyDigits(input.AccountSuffix) {
 		return CreatedTenant{}, fmt.Errorf("%w: account suffix must contain exactly four digits", ErrInvalidInput)
 	}
-	accountKey := strings.ToLower(strings.TrimSpace(input.AccountKey))
-	if accountKey == "" {
-		return CreatedTenant{}, fmt.Errorf("%w: account key is required", ErrInvalidInput)
+	accountKey, err := domain.NormalizeAccountKey(input.AccountKey)
+	if err != nil {
+		return CreatedTenant{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	domainName, err := canonicalDomain(input.InboundDomain)
 	if err != nil {
@@ -59,9 +61,9 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	if ttlSeconds < 1 || ttlSeconds > 7*24*60*60 {
 		return CreatedTenant{}, fmt.Errorf("%w: intent TTL is out of range", ErrInvalidInput)
 	}
-	graceSeconds := input.GraceWindowSeconds
-	if graceSeconds == 0 {
-		graceSeconds = defaultGraceSeconds
+	graceSeconds := defaultGraceSeconds
+	if input.GraceWindowSeconds != nil {
+		graceSeconds = *input.GraceWindowSeconds
 	}
 	if graceSeconds < 0 || graceSeconds > 30*24*60*60 {
 		return CreatedTenant{}, fmt.Errorf("%w: grace window is out of range", ErrInvalidInput)
@@ -191,6 +193,42 @@ func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies 
 		return errNoTenant
 	}
 	return nil
+}
+
+func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error {
+	bank = strings.ToUpper(strings.TrimSpace(bank))
+	if bank != "BANCOLOMBIA" || len(last4) != 4 || !onlyDigits(last4) {
+		return fmt.Errorf("%w: invalid bank account", ErrInvalidInput)
+	}
+	normalizedKey, err := domain.NormalizeAccountKey(key)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=$1)`, tenantID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrTenantNotFound
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (tenant_id, bank, acct_last4) DO UPDATE SET account_key=EXCLUDED.account_key`,
+		tenantID, bank, last4, normalizedKey)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return fmt.Errorf("%w: account key already registered", ErrInvalidInput)
+		}
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 var errNoTenant = ErrTenantNotFound
