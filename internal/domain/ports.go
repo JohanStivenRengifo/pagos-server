@@ -32,10 +32,29 @@ type GmailConfirmationRepository interface {
 	LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error)
 }
 
+type IdentityRepository interface {
+	ResolveAPIKey(ctx context.Context, key string) (APIKeyResolution, bool, error)
+	CreateUser(ctx context.Context, input NewUser) (User, error)
+	ListUsers(ctx context.Context, tenantID string) ([]User, error)
+	CreateMembership(ctx context.Context, input NewMembership) (Membership, error)
+	ListMemberships(ctx context.Context, tenantID string) ([]Membership, error)
+	CreateAPIKey(ctx context.Context, input NewAPIKey) (CreatedAPIKey, error)
+	ListAPIKeys(ctx context.Context, tenantID string) ([]APIKey, error)
+	RotateAPIKey(ctx context.Context, tenantID, keyID string) (CreatedAPIKey, error)
+	RevokeAPIKey(ctx context.Context, tenantID, keyID string) error
+}
+
+type AuditRepository interface {
+	AppendAudit(ctx context.Context, entry AuditEntry) error
+	ListAudit(ctx context.Context, tenantID string, limit, offset int) ([]AuditEntry, error)
+}
+
 type Repository interface {
 	TenantRepository
 	PaymentRepository
 	InboundRepository
 	GmailConfirmationRepository
+	IdentityRepository
+	AuditRepository
 	Ping(ctx context.Context) error
 }

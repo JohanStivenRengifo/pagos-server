@@ -113,6 +113,39 @@ Administración:
 
 Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa. No hay endpoint público para aprobar revisiones.
 
+## Identidad, scopes y API keys
+
+La API key bootstrap devuelta al crear el tenant tiene scope `admin`. Los scopes
+disponibles son `intents:write`, `intents:read`, `webhooks:manage` y `admin`;
+`admin` implica todos los demás. Crear intents exige `intents:write`; leer
+intents, mensajes y confirmación de Gmail exige `intents:read`.
+
+Endpoints autenticados con una API key del tenant:
+
+- `GET|POST /v1/api-keys`
+- `DELETE /v1/api-keys/{id}`
+- `POST /v1/api-keys/{id}/rotate`
+- `GET|POST /v1/users`
+- `GET|POST /v1/memberships`
+- `GET /v1/audit?limit=50&offset=0`
+
+La administración de identidad y keys exige scope `admin` y rol `OWNER|ADMIN`.
+La key bootstrap legacy se acepta durante el aprovisionamiento inicial. Los
+roles válidos de una membresía son `OWNER|ADMIN|CASHIER|VIEWER`; el email de usuario
+es único dentro del tenant y cada usuario tiene como máximo una membresía por
+tenant.
+
+`POST /v1/api-keys` acepta `name`, `scopes` y, opcionalmente,
+`created_by_user_id` para aprovisionar una key vinculada a un miembro existente.
+El secreto de 256 bits se devuelve **una sola vez** en creación/rotación; el
+listado solo muestra prefijo, scopes, fechas y revocación. La rotación deja la
+key anterior válida hasta que se revoca explícitamente. La revocación surte
+efecto en la siguiente autenticación.
+
+La auditoría es append-only y registra actor, tenant, acción, objetivo, IP y un
+diff mínimo. Nunca incluye secretos ni hashes de API keys. El diseño de hashing
+está documentado en `docs/decisions/0001-api-key-hashing.md`.
+
 ## Configurar Gmail
 
 1. Crea el tenant y copia su `inbound_address`.

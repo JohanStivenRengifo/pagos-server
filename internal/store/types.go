@@ -13,6 +13,10 @@ var (
 	ErrReviewQuotaExceeded = errors.New("tenant review storage quota exceeded")
 	ErrInvalidInput        = errors.New("invalid input")
 	ErrTenantNotFound      = errors.New("tenant not found")
+	ErrUserExists          = errors.New("user already exists")
+	ErrUserNotFound        = errors.New("user not found")
+	ErrMembershipExists    = errors.New("membership already exists")
+	ErrAPIKeyNotFound      = errors.New("API key not found")
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20
@@ -27,3 +31,14 @@ type BankMessage = domain.BankMessage
 type ReviewMessage = domain.ReviewMessage
 type IngestResult = domain.IngestResult
 type InboundMessage = domain.InboundMessage
+type User = domain.User
+type NewUser = domain.NewUser
+type Membership = domain.Membership
+type NewMembership = domain.NewMembership
+type APIKey = domain.APIKey
+type NewAPIKey = domain.NewAPIKey
+type CreatedAPIKey = domain.CreatedAPIKey
+type APIKeyResolution = domain.APIKeyResolution
+type Scope = domain.Scope
+type Role = domain.Role
+type AuditEntry = domain.AuditEntry

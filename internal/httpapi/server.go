@@ -12,6 +12,7 @@ import (
 type APIStore interface {
 	Ping(ctx context.Context) error
 	TenantByAPIKey(ctx context.Context, key string) (domain.Tenant, bool, error)
+	ResolveAPIKey(ctx context.Context, key string) (domain.APIKeyResolution, bool, error)
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)
 	UpdateMailPolicy(ctx context.Context, tenantID string, policies []domain.MailSenderPolicy) error
 	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
@@ -21,6 +22,15 @@ type APIStore interface {
 	GetInboundMessage(ctx context.Context, tenantID, id string) (domain.InboundMessage, bool, error)
 	ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]domain.InboundMessage, error)
 	LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error)
+	CreateUser(ctx context.Context, input domain.NewUser) (domain.User, error)
+	ListUsers(ctx context.Context, tenantID string) ([]domain.User, error)
+	CreateMembership(ctx context.Context, input domain.NewMembership) (domain.Membership, error)
+	ListMemberships(ctx context.Context, tenantID string) ([]domain.Membership, error)
+	CreateAPIKey(ctx context.Context, input domain.NewAPIKey) (domain.CreatedAPIKey, error)
+	ListAPIKeys(ctx context.Context, tenantID string) ([]domain.APIKey, error)
+	RotateAPIKey(ctx context.Context, tenantID, keyID string) (domain.CreatedAPIKey, error)
+	RevokeAPIKey(ctx context.Context, tenantID, keyID string) error
+	ListAudit(ctx context.Context, tenantID string, limit, offset int) ([]domain.AuditEntry, error)
 }
 
 type Server struct {
@@ -40,11 +50,20 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", server.adminOnly(server.updateMailPolicy))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/account", server.adminOnly(server.updateTenantAccount))
 	mux.HandleFunc("GET /v1/admin/mail-metrics", server.adminOnly(server.mailMetrics))
-	mux.HandleFunc("POST /v1/payment-intents", server.tenantOnly(server.createPaymentIntent))
-	mux.HandleFunc("GET /v1/payment-intents", server.tenantOnly(server.listPaymentIntents))
-	mux.HandleFunc("GET /v1/payment-intents/{id}", server.tenantOnly(server.getPaymentIntent))
-	mux.HandleFunc("GET /v1/inbound-messages", server.tenantOnly(server.listInboundMessages))
-	mux.HandleFunc("GET /v1/inbound-messages/{id}", server.tenantOnly(server.getInboundMessage))
-	mux.HandleFunc("GET /v1/gmail-confirmation", server.tenantOnly(server.gmailConfirmation))
+	mux.HandleFunc("POST /v1/payment-intents", server.tenantScope(domain.ScopeIntentsWrite, server.createPaymentIntent))
+	mux.HandleFunc("GET /v1/payment-intents", server.tenantScope(domain.ScopeIntentsRead, server.listPaymentIntents))
+	mux.HandleFunc("GET /v1/payment-intents/{id}", server.tenantScope(domain.ScopeIntentsRead, server.getPaymentIntent))
+	mux.HandleFunc("GET /v1/inbound-messages", server.tenantScope(domain.ScopeIntentsRead, server.listInboundMessages))
+	mux.HandleFunc("GET /v1/inbound-messages/{id}", server.tenantScope(domain.ScopeIntentsRead, server.getInboundMessage))
+	mux.HandleFunc("GET /v1/gmail-confirmation", server.tenantScope(domain.ScopeIntentsRead, server.gmailConfirmation))
+	mux.HandleFunc("GET /v1/api-keys", server.tenantAdminOnly(server.listAPIKeys))
+	mux.HandleFunc("POST /v1/api-keys", server.tenantAdminOnly(server.createAPIKey))
+	mux.HandleFunc("DELETE /v1/api-keys/{id}", server.tenantAdminOnly(server.revokeAPIKey))
+	mux.HandleFunc("POST /v1/api-keys/{id}/rotate", server.tenantAdminOnly(server.rotateAPIKey))
+	mux.HandleFunc("POST /v1/users", server.tenantAdminOnly(server.createUser))
+	mux.HandleFunc("GET /v1/users", server.tenantAdminOnly(server.listUsers))
+	mux.HandleFunc("POST /v1/memberships", server.tenantAdminOnly(server.createMembership))
+	mux.HandleFunc("GET /v1/memberships", server.tenantAdminOnly(server.listMemberships))
+	mux.HandleFunc("GET /v1/audit", server.tenantAdminOnly(server.listAudit))
 	return mux
 }

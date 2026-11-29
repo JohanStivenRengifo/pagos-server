@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"pagos/internal/domain"
 	"pagos/internal/observability"
 	"pagos/internal/store"
 )
@@ -27,6 +28,12 @@ type fakeStore struct {
 	gmailOK          bool
 	mailPolicies     map[string][]store.MailSenderPolicy
 	accountKeys      map[string]string
+	resolutions      map[string]domain.APIKeyResolution
+	users            map[string][]domain.User
+	memberships      map[string][]domain.Membership
+	apiKeys          map[string][]domain.APIKey
+	audit            map[string][]domain.AuditEntry
+	revoked          map[string]bool
 	metrics          *observability.MailMetrics
 }
 
@@ -46,7 +53,21 @@ func newFakeStore() *fakeStore {
 		gmailOK:      true,
 		mailPolicies: make(map[string][]store.MailSenderPolicy),
 		accountKeys:  make(map[string]string),
-		metrics:      observability.NewMailMetrics(),
+		resolutions: map[string]domain.APIKeyResolution{
+			"key-a":       {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
+			"key-b":       {Tenant: store.Tenant{ID: "22222222-2222-4222-8222-222222222222"}, KeyID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", Scopes: []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite}},
+			"key-read":    {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", Scopes: []domain.Scope{domain.ScopeIntentsRead}},
+			"key-write":   {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", Scopes: []domain.Scope{domain.ScopeIntentsWrite}},
+			"key-cashier": {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "99999999-9999-4999-8999-999999999999", Role: domain.RoleCashier},
+			"key-owner":   {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "ffffffff-ffff-4fff-8fff-ffffffffffff", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "11111111-1111-4111-8111-111111111112", Role: domain.RoleOwner},
+			"key-orphan":  {Tenant: store.Tenant{ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "12121212-1212-4212-8212-121212121212", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "13131313-1313-4313-8313-131313131313"},
+		},
+		users:       make(map[string][]domain.User),
+		memberships: make(map[string][]domain.Membership),
+		apiKeys:     make(map[string][]domain.APIKey),
+		audit:       make(map[string][]domain.AuditEntry),
+		revoked:     make(map[string]bool),
+		metrics:     observability.NewMailMetrics(),
 	}
 }
 

@@ -80,12 +80,11 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	if err != nil {
 		return CreatedTenant{}, err
 	}
-	apiKey, err := randomToken()
+	apiKey, err := generateAPIKeySecret()
 	if err != nil {
 		return CreatedTenant{}, err
 	}
 	inboundHash := sha256.Sum256([]byte(inboundToken))
-	apiHash := sha256.Sum256([]byte(apiKey))
 
 	var tenantID string
 	if err := s.pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&tenantID); err != nil {
@@ -100,16 +99,26 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING id, registered_email, account_suffix, intent_ttl_seconds,
 				grace_window_seconds, email_provider, mail_policies`,
-			tenantID, email, input.AccountSuffix, inboundHash[:], apiHash[:], domainName,
+			tenantID, email, input.AccountSuffix, inboundHash[:], apiKey.hash[:], domainName,
 			ttlSeconds, graceSeconds, provider, policyJSON,
 		).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
 			&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
-			VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey)
-		return err
+			VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO api_keys (tenant_id, name, prefix, key_hash, scopes)
+			VALUES ($1, 'bootstrap', $2, $3, ARRAY['admin']::text[])`,
+			tenant.ID, apiKey.prefix, apiKey.hash[:]); err != nil {
+			return err
+		}
+		return writeAuditTx(ctx, tx, tenant.ID, "tenant.create", "tenant", tenant.ID, map[string]any{
+			"registered_email": email, "account_suffix": input.AccountSuffix,
+		})
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -124,7 +133,7 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	return CreatedTenant{
 		Tenant:         tenant,
 		InboundAddress: "t_" + inboundToken + "@" + domainName,
-		APIKey:         apiKey,
+		APIKey:         apiKey.token,
 	}, nil
 }
 
@@ -160,19 +169,11 @@ func (s *Store) TenantByID(ctx context.Context, id string) (Tenant, bool, error)
 }
 
 func (s *Store) TenantByAPIKey(ctx context.Context, key string) (Tenant, bool, error) {
-	if key == "" {
-		return Tenant{}, false, nil
+	resolved, ok, err := s.ResolveAPIKey(ctx, key)
+	if err != nil || !ok {
+		return Tenant{}, false, err
 	}
-	hash := sha256.Sum256([]byte(key))
-	tenant, err := s.tenantBy(ctx, `
-		SELECT id, registered_email, account_suffix, intent_ttl_seconds,
-			grace_window_seconds, email_provider, mail_policies
-		FROM tenants
-		WHERE api_key_hash=$1`, hash[:])
-	if errors.Is(err, errNoTenant) {
-		return Tenant{}, false, nil
-	}
-	return tenant, err == nil, err
+	return resolved.Tenant, true, nil
 }
 
 func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies []MailSenderPolicy) error {
@@ -192,7 +193,9 @@ func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies 
 		if tag.RowsAffected() != 1 {
 			return errNoTenant
 		}
-		return nil
+		return writeAuditTx(ctx, tx, tenantID, "tenant.mail_policy.update", "tenant", tenantID, map[string]any{
+			"policy_count": len(canonical),
+		})
 	})
 }
 
@@ -225,7 +228,9 @@ func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, 
 			}
 			return err
 		}
-		return nil
+		return writeAuditTx(ctx, tx, tenantID, "tenant_account.upsert", "tenant_account", bank+":"+last4, map[string]any{
+			"bank": bank, "acct_last4": last4,
+		})
 	})
 }
 
