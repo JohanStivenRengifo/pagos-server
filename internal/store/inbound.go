@@ -313,6 +313,16 @@ func (s *Store) SaveGmailConfirmation(ctx context.Context, tenantID, code string
 		return errors.New("invalid Gmail confirmation code")
 	}
 	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var status domain.TenantStatus
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTenantNotFound
+			}
+			return err
+		}
+		if status != domain.TenantActive {
+			return domain.ErrTenantSuspended
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO gmail_confirmations
 				(tenant_id, code, sender, subject, received_at, expires_at)

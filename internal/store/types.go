@@ -17,7 +17,7 @@ var (
 	ErrUserNotFound                = errors.New("user not found")
 	ErrMembershipExists            = errors.New("membership already exists")
 	ErrAPIKeyNotFound              = errors.New("API key not found")
-	ErrTenantSuspended             = errors.New("tenant is suspended")
+	ErrTenantSuspended             = domain.ErrTenantSuspended
 	ErrTenantAccountNotFound       = errors.New("tenant account not found")
 	ErrAccountAlreadyVerified      = errors.New("account is already verified")
 	ErrVerificationChallengeExists = errors.New("an active verification challenge already exists")

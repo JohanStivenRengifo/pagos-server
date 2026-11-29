@@ -158,6 +158,31 @@ func TestExpiredVerificationChallengeDoesNotVerifyAccount(t *testing.T) {
 	}
 }
 
+func TestExpiredVerificationChallengeCanBeReplaced(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createOnboardingTenant(t, repo, "replace-expired-challenge@example.com")
+	accounts, _ := repo.ListTenantAccounts(ctx, tenant.ID)
+	expired, err := repo.CreateAccountVerificationChallenge(ctx, tenant.ID, accounts[0].ID, 700, 700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.pool.Exec(ctx, `UPDATE account_verification_challenges SET created_at=now()-interval '2 minutes', expires_at=now()-interval '1 second' WHERE id=$1`, expired.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := repo.CreateAccountVerificationChallenge(ctx, tenant.ID, accounts[0].ID, 800, 800)
+	if err != nil {
+		t.Fatalf("replacement challenge error = %v", err)
+	}
+	if replacement.ID == expired.ID || replacement.AmountCents != 800 {
+		t.Fatalf("replacement = %+v, expired = %+v", replacement, expired)
+	}
+	var supersededAt *time.Time
+	if err := repo.pool.QueryRow(ctx, `SELECT superseded_at FROM account_verification_challenges WHERE id=$1`, expired.ID).Scan(&supersededAt); err != nil || supersededAt == nil {
+		t.Fatalf("expired challenge superseded_at = %v, %v", supersededAt, err)
+	}
+}
+
 func TestAccountKeyChangeRequiresNewVerification(t *testing.T) {
 	repo := newTestStore(t)
 	ctx := context.Background()
@@ -273,6 +298,46 @@ func TestSuspendedTenantCannotCreateIntentsOrReconcileMail(t *testing.T) {
 	result, err = repo.IngestBankMessage(ctx, onboardingBankMessage(tenant.ID, "<reactivated-bank@example.com>", intent.ExpectedAmountCents, time.Now()))
 	if err != nil || result.Status != "MATCHED" {
 		t.Fatalf("reactivated ingest = %+v, %v", result, err)
+	}
+}
+
+func TestSaveGmailConfirmationRechecksSuspensionAfterTenantLock(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createOnboardingTenant(t, repo, "gmail-suspension-race@example.com")
+	tx, err := repo.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT id FROM tenants WHERE id=$1 FOR UPDATE`, tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- repo.SaveGmailConfirmation(ctx, tenant.ID, "12345678", time.Now().UTC())
+	}()
+	select {
+	case err := <-saved:
+		t.Fatalf("Gmail save completed before the tenant lock was released: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if _, err := tx.Exec(ctx, `UPDATE tenants SET status='SUSPENDED' WHERE id=$1`, tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-saved:
+		if !errors.Is(err, ErrTenantSuspended) {
+			t.Fatalf("SaveGmailConfirmation() error = %v, want ErrTenantSuspended", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SaveGmailConfirmation() did not finish after the tenant lock was released")
+	}
+	if code, found, err := repo.LatestGmailConfirmation(ctx, tenant.ID, time.Now()); err != nil || found || code != "" {
+		t.Fatalf("suspended Gmail confirmation = %q, %v, %v", code, found, err)
 	}
 }
 

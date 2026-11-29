@@ -1,6 +1,11 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+var ErrTenantSuspended = errors.New("tenant is suspended")
 
 type MailSenderPolicy struct {
 	FromDomain string `json:"from_domain"`

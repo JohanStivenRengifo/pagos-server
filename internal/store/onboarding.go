@@ -188,6 +188,14 @@ func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID
 		if verified {
 			return ErrAccountAlreadyVerified
 		}
+		superseded, err := tx.Exec(ctx, `
+			UPDATE account_verification_challenges
+			SET superseded_at=clock_timestamp()
+			WHERE tenant_id=$1 AND account_id=$2 AND consumed_at IS NULL AND superseded_at IS NULL
+			  AND expires_at <= clock_timestamp()`, tenantID, accountID)
+		if err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO account_verification_challenges (tenant_id, account_id, amount_cents, expires_at)
 			VALUES ($1, $2, $3, $4)
@@ -199,7 +207,7 @@ func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID
 			return err
 		}
 		return writeAuditTx(ctx, tx, tenantID, "tenant_account.verification_challenge.create", "tenant_account", accountID, map[string]any{
-			"amount_cents": amount, "expires_at": challenge.ExpiresAt,
+			"amount_cents": amount, "expires_at": challenge.ExpiresAt, "superseded_expired_count": superseded.RowsAffected(),
 		})
 	})
 	return challenge, err

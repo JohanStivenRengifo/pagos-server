@@ -46,9 +46,12 @@ func (f *fakeRepository) RecordReview(_ context.Context, input store.ReviewMessa
 }
 
 func (f *fakeRepository) SaveGmailConfirmation(_ context.Context, tenantID, code string, _ time.Time) error {
+	if f.gmailErr != nil {
+		return f.gmailErr
+	}
 	f.gmailTenant = tenantID
 	f.gmailCode = code
-	return f.gmailErr
+	return nil
 }
 
 func signedBank(t *testing.T, to, body string, keys []string) testutil.SignedFixture {
@@ -150,6 +153,24 @@ func TestServiceCapturesAuthenticatedGmailConfirmation(t *testing.T) {
 	}
 	if repo.gmailTenant != repo.tenant.ID || repo.gmailCode != "12345678" || len(repo.reviews) != 0 {
 		t.Fatalf("gmail tenant=%q code=%q reviews=%d", repo.gmailTenant, repo.gmailCode, len(repo.reviews))
+	}
+}
+
+func TestServiceRecordsGmailConfirmationSuspendedDuringSave(t *testing.T) {
+	fixture := testutil.SignDKIM(t, "gmail.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
+		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-suspended-save@google.com>",
+		"Gmail Forwarding Confirmation", "Your confirmation code is 12345678.",
+		[]string{"from", "to", "date", "message-id"})
+	repo := &fakeRepository{
+		tenant:   store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"},
+		gmailErr: store.ErrTenantSuspended,
+	}
+	service := NewService(repo, fixture.LookupTXT)
+	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	if repo.gmailCode != "" || len(repo.reviews) != 1 || repo.reviews[0].Status != "TENANT_SUSPENDED" {
+		t.Fatalf("gmail code=%q reviews=%+v", repo.gmailCode, repo.reviews)
 	}
 }
 

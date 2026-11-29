@@ -103,7 +103,12 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 			if err == nil {
 				if code, ok := singleGmailCode(string(body)); ok {
 					s.observe(observed, observability.OutcomeAccepted, tenant.ID)
-					return s.repo.SaveGmailConfirmation(ctx, tenant.ID, code, time.Now().UTC())
+					err := s.repo.SaveGmailConfirmation(ctx, tenant.ID, code, time.Now().UTC())
+					if errors.Is(err, domain.ErrTenantSuspended) {
+						s.observe(observed, observability.OutcomeRejected, tenant.ID)
+						return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "TENANT_SUSPENDED", "tenant is suspended"))
+					}
+					return err
 				}
 			}
 		}
