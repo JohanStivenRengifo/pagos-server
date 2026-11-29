@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -299,6 +301,103 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 	}
 }
 
+func TestIngestBankMessageDedupeIndexesAreTenantScoped(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("clean test database: %v", err)
+	}
+	rlsPool := openRLSRolePool(t, admin)
+	repo := &Store{pool: rlsPool}
+	tenantA, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "dedupe-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant() tenant A error = %v", err)
+	}
+	tenantB, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "dedupe-b@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant() tenant B error = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name            string
+		firstMessageID  string
+		secondMessageID string
+	}{
+		{name: "message id", firstMessageID: "<dedupe-id@example.com>", secondMessageID: "<dedupe-id@example.com>"},
+		{name: "body hash", firstMessageID: "<dedupe-body-a@example.com>", secondMessageID: "<dedupe-body-b@example.com>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyHash := sha256.Sum256([]byte(tc.name))
+			first := testBankMessage(tenantA.ID, tc.firstMessageID, 100001, time.Now())
+			first.BodyHash = bodyHash
+			second := first
+			second.TenantID = tenantB.ID
+			second.MessageID = tc.secondMessageID
+			second.Payment.MessageID = tc.secondMessageID
+
+			firstResult, err := repo.IngestBankMessage(ctx, first)
+			if err != nil || firstResult.Duplicate {
+				t.Fatalf("first tenant ingest = %+v, %v", firstResult, err)
+			}
+			secondResult, err := repo.IngestBankMessage(ctx, second)
+			if err != nil || secondResult.Duplicate {
+				t.Fatalf("second tenant ingest = %+v, %v", secondResult, err)
+			}
+			retry, err := repo.IngestBankMessage(ctx, second)
+			if err != nil || !retry.Duplicate {
+				t.Fatalf("same-tenant retry = %+v, %v", retry, err)
+			}
+
+			var count int
+			if err := admin.QueryRow(ctx, `
+				SELECT count(*) FROM inbound_messages
+				WHERE tenant_id=$1 AND source=$2 AND body_hash=$3`, tenantB.ID, second.Source, bodyHash[:]).Scan(&count); err != nil {
+				t.Fatalf("count tenant B messages: %v", err)
+			}
+			if count != 1 {
+				t.Fatalf("tenant B message count = %d, want 1", count)
+			}
+		})
+	}
+}
+
+func TestValidateRuntimeRoleAcceptsNonBypassRole(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	repo := &Store{pool: openRLSRolePool(t, admin)}
+	if err := repo.ValidateRuntimeRole(ctx); err != nil {
+		t.Fatalf("ValidateRuntimeRole() error = %v", err)
+	}
+}
+
+func TestValidateRuntimeRoleRejectsUnsafeRoles(t *testing.T) {
+	for _, attribute := range []string{"SUPERUSER", "BYPASSRLS"} {
+		t.Run(attribute, func(t *testing.T) {
+			ctx := context.Background()
+			admin := openTestPool(t)
+			role, password := createUnsafeLoginRole(t, admin, attribute)
+			repo := &Store{pool: connectLoginRolePool(t, role, password)}
+			err := repo.ValidateRuntimeRole(ctx)
+			if err == nil {
+				t.Fatalf("ValidateRuntimeRole() accepted %s role", attribute)
+			}
+			if !strings.Contains(strings.ToUpper(err.Error()), attribute) {
+				t.Fatalf("ValidateRuntimeRole() error = %v, want %s detail", err, attribute)
+			}
+		})
+	}
+}
+
 func seedRLSTenant(t *testing.T, pool *pgxpool.Pool, name string) rlsFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -383,9 +482,38 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 		t.Fatalf("RLS role owns %d tables, want 0", ownedTables)
 	}
 
+	return connectLoginRolePool(t, role, password)
+}
+
+func createUnsafeLoginRole(t *testing.T, admin *pgxpool.Pool, attribute string) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	role := fmt.Sprintf("pagos_%s_test_%d", strings.ToLower(attribute), time.Now().UnixNano())
+	password := role + "_password"
+	_, err := admin.Exec(ctx, `CREATE ROLE `+pgx.Identifier{role}.Sanitize()+` LOGIN PASSWORD '`+password+`' `+attribute)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			t.Skipf("database administrator cannot create %s test role: %v", attribute, err)
+		}
+		t.Fatalf("create %s test role: %v", attribute, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+pgx.Identifier{role}.Sanitize()); err != nil {
+			t.Errorf("drop %s test role: %v", attribute, err)
+		}
+	})
+	return role, password
+}
+
+func connectLoginRolePool(t *testing.T, role, password string) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
 	if err != nil {
-		t.Fatalf("parse RLS database URL: %v", err)
+		t.Fatalf("parse test database URL: %v", err)
 	}
 	cfg.ConnConfig.User = role
 	cfg.ConnConfig.Password = password
@@ -393,7 +521,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	cfg.MinConns = 1
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
-		t.Fatalf("connect RLS role: %v", err)
+		t.Fatalf("connect test role: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool

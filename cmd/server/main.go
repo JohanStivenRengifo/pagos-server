@@ -38,6 +38,9 @@ func run(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	defer repo.Close()
+	if err := repo.ValidateRuntimeRole(ctx); err != nil {
+		return err
+	}
 
 	service := inbound.NewServiceWithResolver(repo)
 	smtpServer := smtp.NewServer(inbound.NewBackendWithContext(ctx, tenantResolver{repo: repo}, service))

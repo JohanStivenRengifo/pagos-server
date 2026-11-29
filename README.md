@@ -34,7 +34,7 @@ $env:SMTP_ADDR = ':25'
 $env:SMTP_DOMAIN = 'in.tudominio.co'
 ```
 
-Las migraciones se aplican automáticamente al iniciar. No expongas PostgreSQL públicamente.
+Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente.
 
 ## Ejecutar
 
