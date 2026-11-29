@@ -20,7 +20,6 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("WEBHOOK_RETRY_MAX", "")
 	t.Setenv("WEBHOOK_POLL_INTERVAL", "")
 	t.Setenv("WEBHOOK_REQUEST_TIMEOUT", "")
-	t.Setenv("WEBHOOK_ALLOW_LOOPBACK", "")
 }
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
@@ -75,8 +74,7 @@ func TestLoadConfiguresBoundedWebhookRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.WebhookMaxAttempts != 5 || cfg.WebhookRetryBase != time.Second ||
-		cfg.WebhookRetryMax != time.Minute || cfg.WebhookPollInterval != time.Second || cfg.WebhookRequestTimeout != 10*time.Second ||
-		cfg.WebhookAllowLoopback {
+		cfg.WebhookRetryMax != time.Minute || cfg.WebhookPollInterval != time.Second || cfg.WebhookRequestTimeout != 10*time.Second {
 		t.Fatalf("webhook defaults = %+v", cfg)
 	}
 	t.Setenv("WEBHOOK_MAX_ATTEMPTS", "8")
@@ -84,14 +82,12 @@ func TestLoadConfiguresBoundedWebhookRetries(t *testing.T) {
 	t.Setenv("WEBHOOK_RETRY_MAX", "2m")
 	t.Setenv("WEBHOOK_POLL_INTERVAL", "5s")
 	t.Setenv("WEBHOOK_REQUEST_TIMEOUT", "15s")
-	t.Setenv("WEBHOOK_ALLOW_LOOPBACK", "true")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.WebhookMaxAttempts != 8 || cfg.WebhookRetryBase != 250*time.Millisecond ||
-		cfg.WebhookRetryMax != 2*time.Minute || cfg.WebhookPollInterval != 5*time.Second || cfg.WebhookRequestTimeout != 15*time.Second ||
-		!cfg.WebhookAllowLoopback {
+		cfg.WebhookRetryMax != 2*time.Minute || cfg.WebhookPollInterval != 5*time.Second || cfg.WebhookRequestTimeout != 15*time.Second {
 		t.Fatalf("configured webhook policy = %+v", cfg)
 	}
 }
@@ -101,7 +97,6 @@ func TestLoadRejectsUnboundedOrInvalidWebhookPolicy(t *testing.T) {
 		{"WEBHOOK_MAX_ATTEMPTS", "0"}, {"WEBHOOK_MAX_ATTEMPTS", "101"},
 		{"WEBHOOK_RETRY_BASE", "0s"}, {"WEBHOOK_RETRY_BASE", "invalid"},
 		{"WEBHOOK_POLL_INTERVAL", "0s"}, {"WEBHOOK_REQUEST_TIMEOUT", "0s"},
-		{"WEBHOOK_ALLOW_LOOPBACK", "invalid"},
 	} {
 		t.Run(values[0]+"="+values[1], func(t *testing.T) {
 			setRequiredEnv(t)

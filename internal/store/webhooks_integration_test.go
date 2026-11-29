@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"pagos/internal/domain"
 )
 
@@ -277,6 +278,60 @@ func TestSuspensionDuringSendDefersAggregateAndReconciliationRepairsIt(t *testin
 	}
 }
 
+func TestFailedSendDuringSuspensionReconcilesPendingAggregate(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Store{pool: openRLSRolePool(t, admin)}
+	tenant := createWebhookTestTenant(t, repo, "failed-inflight@example.com")
+	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+		TenantID: tenant.ID, URL: "https://example.com/webhook", Secret: "01234567890123456789012345678901",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+		TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: "incident-1", Payload: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims = %+v, %v", claims, err)
+	}
+	suspended := domain.TenantSuspended
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &suspended}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CompleteWebhookDelivery(ctx, domain.WebhookDeliveryResult{
+		DeliveryID: claims[0].DeliveryID, TenantID: tenant.ID, Attempt: 1, MaxAttempts: 3,
+		NextAttemptAt: time.Now().Add(time.Hour), Err: errors.New("temporary receiver failure"),
+	}); !errors.Is(err, ErrWebhookAggregateDeferred) {
+		t.Fatalf("completion error = %v, want deferred aggregate", err)
+	}
+	active := domain.TenantActive
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &active}); err != nil {
+		t.Fatal(err)
+	}
+	stale, _, err := repo.GetWebhookEvent(ctx, tenant.ID, event.EventID)
+	if err != nil || stale.Attempts != 0 {
+		t.Fatalf("stale aggregate = %+v, %v", stale, err)
+	}
+	repaired, err := repo.ReconcileWebhookAggregates(ctx, tenant.ID, 10)
+	if err != nil || repaired != 1 {
+		t.Fatalf("reconciled count = %d, %v", repaired, err)
+	}
+	pending, _, err := repo.GetWebhookEvent(ctx, tenant.ID, event.EventID)
+	if err != nil || pending.Status != domain.WebhookEventPending || pending.Attempts != 1 || pending.LastAttemptAt == nil || pending.LastError == "" {
+		t.Fatalf("reconciled pending aggregate = %+v, %v", pending, err)
+	}
+}
+
 func TestConcurrentTwoEndpointCompletionsDoNotLoseAggregate(t *testing.T) {
 	repo := newTestStore(t)
 	ctx := context.Background()
@@ -327,6 +382,120 @@ func TestConcurrentTwoEndpointCompletionsDoNotLoseAggregate(t *testing.T) {
 		if event.Status != domain.WebhookEventSent || event.Attempts != 2 {
 			t.Fatalf("event %s lost concurrent aggregate: %+v", event.EventID, event)
 		}
+	}
+}
+
+func TestConcurrentReconciliationsSerializeOneMultiEndpointEvent(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	repo := &Store{pool: openRLSRolePool(t, admin)}
+	tenant := createWebhookTestTenant(t, repo, "concurrent-reconcile@example.com")
+	for _, target := range []string{"https://example.com/one", "https://example.com/two"} {
+		if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+			TenantID: tenant.ID, URL: target, Secret: "01234567890123456789012345678901",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+		TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: "incident-1", Payload: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, 2)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claims = %+v, %v", claims, err)
+	}
+	suspended := domain.TenantSuspended
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &suspended}); err != nil {
+		t.Fatal(err)
+	}
+	for _, claim := range claims {
+		if err := repo.CompleteWebhookDelivery(ctx, domain.WebhookDeliveryResult{
+			DeliveryID: claim.DeliveryID, TenantID: tenant.ID, Attempt: 1,
+		}); !errors.Is(err, ErrWebhookAggregateDeferred) {
+			t.Fatalf("completion error = %v, want deferred aggregate", err)
+		}
+	}
+	active := domain.TenantActive
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &active}); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	type reconciliation struct {
+		count int
+		err   error
+	}
+	results := make(chan reconciliation, 2)
+	for range 2 {
+		go func() {
+			count, err := repo.ReconcileWebhookAggregates(runCtx, tenant.ID, 10)
+			results <- reconciliation{count: count, err: err}
+		}()
+	}
+	total := 0
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("concurrent reconciliation error: %v", result.err)
+		}
+		total += result.count
+	}
+	if total != 1 {
+		t.Fatalf("repaired count = %d, want 1", total)
+	}
+}
+
+func TestWebhookReconciliationHasBoundedTenantLeadingIndexes(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createWebhookTestTenant(t, repo, "query-plan@example.com")
+	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+		TenantID: tenant.ID, URL: "https://example.com/webhook", Secret: "01234567890123456789012345678901",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+		TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: "incident-1", Payload: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+		var dirtyIndex, eventIndex int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE indexname='webhook_deliveries_aggregate_dirty_idx'),
+			       count(*) FILTER (WHERE indexname='webhook_deliveries_tenant_event_idx')
+			FROM pg_indexes WHERE schemaname=current_schema()`).Scan(&dirtyIndex, &eventIndex); err != nil {
+			return err
+		}
+		if dirtyIndex != 1 || eventIndex != 1 {
+			t.Fatalf("supporting indexes = dirty %d, event %d", dirtyIndex, eventIndex)
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan=off`); err != nil {
+			return err
+		}
+		var plan []byte
+		if err := tx.QueryRow(ctx, `
+			EXPLAIN (FORMAT JSON)
+			SELECT d.event_id FROM webhook_deliveries d
+			JOIN outbox_events e ON e.id=d.event_id AND e.tenant_id=d.tenant_id
+			WHERE d.tenant_id=$1 AND d.aggregate_dirty
+			ORDER BY d.id LIMIT 10 FOR UPDATE OF e SKIP LOCKED`, tenant.ID).Scan(&plan); err != nil {
+			return err
+		}
+		if !strings.Contains(string(plan), "webhook_deliveries_aggregate_dirty_idx") {
+			t.Fatalf("bounded candidate query plan = %s", plan)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

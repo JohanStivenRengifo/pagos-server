@@ -40,7 +40,6 @@ $env:WEBHOOK_RETRY_BASE = '1s'
 $env:WEBHOOK_RETRY_MAX = '1m'
 $env:WEBHOOK_POLL_INTERVAL = '1s'
 $env:WEBHOOK_REQUEST_TIMEOUT = '10s'
-$env:WEBHOOK_ALLOW_LOOPBACK = 'false'
 ```
 
 El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
@@ -196,9 +195,10 @@ selección como el envío; el worker enumera tenants activos y vuelve a comproba
 inmediatamente antes de cada petición HTTP.
 
 El resolver de red del worker valida todas las direcciones DNS antes de marcar y bloquea
-loopback, redes privadas, link-local, multicast y metadatos de nube; también desactiva
-proxies y redirects para evitar saltos de egress. `WEBHOOK_ALLOW_LOOPBACK=true` es una
-excepción explícita solo para pruebas/desarrollo local y no permite direcciones privadas.
+loopback, redes privadas, CGNAT, benchmark, documentación, reservadas, link-local,
+multicast y metadatos de nube; también desactiva proxies y redirects para evitar saltos de
+egress. No existe una excepción de configuración de producción; solo las pruebas pueden
+habilitar loopback mediante una opción explícita del sender de pruebas.
 
 ## Configurar Gmail
 

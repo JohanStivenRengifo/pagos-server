@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -46,7 +47,7 @@ func TestHTTPSenderSignsRawEnvelopeAndHTTPStatusClassification(t *testing.T) {
 	receiver := newWebhookReceiver(testWebhookSecret, false)
 	server := httptest.NewServer(receiver)
 	defer server.Close()
-	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopback: true})
+	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopbackForTest: true})
 	event := domain.WebhookEvent{
 		EventID: "event-1", TenantID: "tenant-1", Type: domain.WebhookEventMatched,
 		OccurredAt: time.Now().UTC(), Payload: json.RawMessage(`{"amount_cents":101}`),
@@ -65,17 +66,9 @@ func TestHTTPSenderUsesNanosecondTimestampForRapidRequests(t *testing.T) {
 	receiver := newWebhookReceiver(testWebhookSecret, false)
 	server := httptest.NewServer(receiver)
 	defer server.Close()
-	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopback: true})
+	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopbackForTest: true})
 	base := time.Now().UTC().UnixNano()
-	times := []time.Time{time.Unix(0, base), time.Unix(0, base+1)}
-	sender.now = func() time.Time {
-		if len(times) == 0 {
-			return time.Unix(0, base+1)
-		}
-		next := times[0]
-		times = times[1:]
-		return next
-	}
+	sender.now = func() time.Time { return time.Unix(0, base) }
 	event := domain.WebhookEvent{
 		EventID: "event-rapid", TenantID: "tenant-1", Type: domain.WebhookEventMatched,
 		OccurredAt: time.Now().UTC(), Payload: json.RawMessage(`{}`),
@@ -93,8 +86,12 @@ func TestHTTPSenderUsesNanosecondTimestampForRapidRequests(t *testing.T) {
 	if err != nil || first < 1_000_000_000_000_000_000 {
 		t.Fatalf("timestamp = %q, want Unix nanoseconds", requests[0].timestamp)
 	}
-	if requests[0].timestamp == requests[1].timestamp || requests[0].signature == requests[1].signature {
-		t.Fatalf("rapid requests reused timestamp/signature: %+v", requests)
+	second, err := strconv.ParseInt(requests[1].timestamp, 10, 64)
+	if err != nil || second != first+1 {
+		t.Fatalf("second timestamp = %d, want %d", second, first+1)
+	}
+	if requests[0].signature == requests[1].signature {
+		t.Fatalf("identical clock readings reused signature: %+v", requests)
 	}
 }
 
@@ -104,7 +101,7 @@ func TestHTTPSenderBlocksLoopbackUnlessExplicitlyAllowed(t *testing.T) {
 	defer server.Close()
 	sender := NewHTTPSenderWithOptions(server.Client(), SenderOptions{})
 	event := domain.WebhookEvent{EventID: "event-ssrf", TenantID: "tenant-1", Type: domain.WebhookEventMatched, Payload: json.RawMessage(`{}`)}
-	if _, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: server.URL, Secret: testWebhookSecret}); err == nil || !strings.Contains(err.Error(), "loopback") {
+	if _, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: server.URL, Secret: testWebhookSecret}); err == nil || !strings.Contains(err.Error(), "blocked") {
 		t.Fatalf("loopback send error = %v, want blocked loopback", err)
 	}
 	if got := len(receiver.snapshot()); got != 0 {
@@ -120,7 +117,13 @@ func TestHTTPSenderBlocksPrivateLinkLocalAndMetadataResolvedAddresses(t *testing
 		{"private", []string{"10.0.0.1"}},
 		{"private-ipv6", []string{"fd00::1"}},
 		{"link-local", []string{"169.254.169.254"}},
+		{"cgnat", []string{"100.64.0.1"}},
 		{"metadata", []string{"100.100.100.200"}},
+		{"benchmark", []string{"198.18.0.1"}},
+		{"documentation-v4", []string{"192.0.2.1"}},
+		{"documentation-v6", []string{"3fff::1"}},
+		{"reserved-v4", []string{"240.0.0.1"}},
+		{"multicast-v6", []string{"ff00::1"}},
 		{"mixed-public-private", []string{"8.8.8.8", "10.0.0.1"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -145,7 +148,7 @@ func TestHTTPSenderDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, target.URL, http.StatusFound)
 	}))
 	defer redirect.Close()
-	sender := NewHTTPSenderWithOptions(redirect.Client(), SenderOptions{AllowLoopback: true})
+	sender := NewHTTPSenderWithOptions(redirect.Client(), SenderOptions{AllowLoopbackForTest: true})
 	event := domain.WebhookEvent{EventID: "event-redirect", TenantID: "tenant-1", Type: domain.WebhookEventMatched, Payload: json.RawMessage(`{}`)}
 	result, err := sender.Send(context.Background(), OutboundWebhook{Event: event, URL: redirect.URL, Secret: testWebhookSecret})
 	if err != nil || result.StatusCode != http.StatusFound {
@@ -441,6 +444,71 @@ func TestWorkerProcessesTenantsBeyondFirstPage(t *testing.T) {
 	}
 }
 
+func TestWorkerReconcilesFailedSendAfterSuspensionAndReactivation(t *testing.T) {
+	repo, tenant := newRestrictedWorkerFixture(t)
+	ctx := context.Background()
+	receiver := newWebhookReceiver(testWebhookSecret, false)
+	receiver.statuses = []int{http.StatusServiceUnavailable}
+	server := httptest.NewServer(receiver)
+	defer server.Close()
+	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
+		TenantID: tenant.ID, URL: server.URL, Secret: testWebhookSecret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := repo.EmitWebhookEvent(ctx, domain.NewWebhookEvent{
+		TenantID: tenant.ID, Type: domain.WebhookEventTenantSilent, DedupeKey: "incident-1", Payload: json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &suspendDuringSendRepository{
+		Sender: NewHTTPSenderWithOptions(server.Client(), SenderOptions{AllowLoopbackForTest: true}),
+		repo:   repo, tenantID: tenant.ID,
+	}
+	worker := newTestWorkerWithSender(repo, sender, 3)
+	worker.config.RetryPolicy = domain.RetryPolicy{MaxAttempts: 3, InitialBackoff: time.Hour, MaxBackoff: time.Hour}
+	if err := worker.RunOnce(ctx); !errors.Is(err, store.ErrWebhookAggregateDeferred) {
+		t.Fatalf("first RunOnce() error = %v, want deferred aggregate", err)
+	}
+	if got := len(receiver.snapshot()); got != 1 {
+		t.Fatalf("in-flight requests = %d, want 1", got)
+	}
+	active := domain.TenantActive
+	if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &active}); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := repo.GetWebhookEvent(ctx, tenant.ID, event.EventID)
+	if err != nil || pending.Status != domain.WebhookEventPending || pending.Attempts != 1 || pending.LastError == "" {
+		t.Fatalf("reconciled worker event = %+v, %v", pending, err)
+	}
+	if got := len(receiver.snapshot()); got != 1 {
+		t.Fatalf("scheduled retry was sent early: %d requests", got)
+	}
+}
+
+type suspendDuringSendRepository struct {
+	Sender
+	repo     *store.Store
+	tenantID string
+	once     sync.Once
+	err      error
+}
+
+func (s *suspendDuringSendRepository) Send(ctx context.Context, request OutboundWebhook) (SendResult, error) {
+	s.once.Do(func() {
+		status := domain.TenantSuspended
+		_, s.err = s.repo.UpdateTenantLifecycle(ctx, s.tenantID, domain.TenantLifecycleUpdate{Status: &status})
+	})
+	if s.err != nil {
+		return SendResult{}, s.err
+	}
+	return s.Sender.Send(ctx, request)
+}
+
 func TestWorkerRunReturnsWhenContextIsCanceled(t *testing.T) {
 	repo, _ := newWorkerFixture(t)
 	worker := newTestWorker(repo, http.DefaultClient, 2)
@@ -480,6 +548,10 @@ func (r *suspendAfterClaimRepository) ClaimWebhookDeliveries(ctx context.Context
 }
 
 func newTestWorker(repo domain.WebhookWorkerRepository, client *http.Client, maxAttempts int) *Worker {
+	return newTestWorkerWithSender(repo, NewHTTPSenderWithOptions(client, SenderOptions{AllowLoopbackForTest: true}), maxAttempts)
+}
+
+func newTestWorkerWithSender(repo domain.WebhookWorkerRepository, sender Sender, maxAttempts int) *Worker {
 	cfg := DefaultConfig()
 	cfg.RetryPolicy = domain.RetryPolicy{MaxAttempts: maxAttempts, InitialBackoff: 5 * time.Millisecond, MaxBackoff: 20 * time.Millisecond}
 	cfg.PollInterval = time.Millisecond
@@ -487,7 +559,7 @@ func newTestWorker(repo domain.WebhookWorkerRepository, client *http.Client, max
 	cfg.TenantLimit = 10
 	cfg.Lease = time.Minute
 	cfg.Jitter = func() float64 { return 1 }
-	worker, err := New(repo, NewHTTPSenderWithOptions(client, SenderOptions{AllowLoopback: true}), cfg)
+	worker, err := New(repo, sender, cfg)
 	if err != nil {
 		panic(err)
 	}
@@ -524,6 +596,56 @@ func newWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
 	t.Cleanup(repo.Close)
 	tenant, err := repo.CreateTenant(ctx, store.NewTenant{
 		RegisteredEmail: "worker@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo, tenant
+}
+
+func newRestrictedWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
+	t.Helper()
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	admin, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	role := fmt.Sprintf("pagos_webhook_worker_%d", time.Now().UnixNano())
+	password := role + "_password"
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRole+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS`); err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("webhook_worker_rls_%d", time.Now().UnixNano())
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+quotedSchema+` AUTHORIZATION `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+quotedSchema+` CASCADE`)
+		_, _ = admin.Exec(context.Background(), `DROP OWNED BY `+quotedRole)
+		_, _ = admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+quotedRole)
+	})
+	parsedURL, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedURL.User = url.UserPassword(role, password)
+	query := parsedURL.Query()
+	query.Set("search_path", schema)
+	parsedURL.RawQuery = query.Encode()
+	repo, err := store.New(ctx, parsedURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(repo.Close)
+	tenant, err := repo.CreateTenant(ctx, store.NewTenant{
+		RegisteredEmail: "worker-rls@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
 	if err != nil {
 		t.Fatal(err)

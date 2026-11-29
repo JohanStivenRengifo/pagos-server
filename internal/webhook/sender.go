@@ -10,8 +10,10 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"pagos/internal/domain"
@@ -38,13 +40,15 @@ type IPResolver interface {
 }
 
 type SenderOptions struct {
-	AllowLoopback bool
-	Resolver      IPResolver
+	// AllowLoopbackForTest is only for localhost test receivers; production uses false.
+	AllowLoopbackForTest bool
+	Resolver             IPResolver
 }
 
 type HTTPSender struct {
-	client *http.Client
-	now    func() time.Time
+	client        *http.Client
+	now           func() time.Time
+	lastTimestamp atomic.Int64
 }
 
 func NewHTTPSender(client *http.Client) *HTTPSender {
@@ -89,7 +93,7 @@ func restrictedDialContext(options SenderOptions) func(context.Context, string, 
 			return nil, errors.New("webhook host resolved no addresses")
 		}
 		for _, ip := range ips {
-			if reason := blockedWebhookIP(ip.IP, options.AllowLoopback); reason != "" {
+			if reason := blockedWebhookIP(ip.IP, options.AllowLoopbackForTest); reason != "" {
 				return nil, fmt.Errorf("webhook destination %s is blocked: %s", ip.IP, reason)
 			}
 		}
@@ -105,21 +109,66 @@ func restrictedDialContext(options SenderOptions) func(context.Context, string, 
 	}
 }
 
-func blockedWebhookIP(ip net.IP, allowLoopback bool) string {
-	if ip == nil {
+var blockedWebhookPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+func blockedWebhookIP(ip net.IP, allowLoopbackForTest bool) string {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return "invalid address"
 	}
-	if ip.IsLoopback() {
-		if allowLoopback {
-			return ""
-		}
-		return "loopback"
+	addr = addr.Unmap()
+	if allowLoopbackForTest && addr.IsLoopback() {
+		return ""
 	}
-	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.ParseIP("100.100.100.200")) {
-		return "private, link-local, or metadata address"
+	for _, prefix := range blockedWebhookPrefixes {
+		if prefix.Contains(addr) {
+			return "non-public or reserved address"
+		}
 	}
 	return ""
+}
+
+func (s *HTTPSender) nextTimestamp() int64 {
+	timestamp := s.now().UTC().UnixNano()
+	for {
+		previous := s.lastTimestamp.Load()
+		if timestamp <= previous {
+			timestamp = previous + 1
+		}
+		if s.lastTimestamp.CompareAndSwap(previous, timestamp) {
+			return timestamp
+		}
+	}
 }
 
 func (s *HTTPSender) Send(ctx context.Context, request OutboundWebhook) (SendResult, error) {
@@ -131,7 +180,7 @@ func (s *HTTPSender) Send(ctx context.Context, request OutboundWebhook) (SendRes
 			return SendResult{}, fmt.Errorf("encode webhook envelope: %w", err)
 		}
 	}
-	timestamp := s.now().UTC().UnixNano()
+	timestamp := s.nextTimestamp()
 	timestampText := strconv.FormatInt(timestamp, 10)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, request.URL, bytes.NewReader(body))
 	if err != nil {

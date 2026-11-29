@@ -45,7 +45,7 @@ func run(ctx context.Context, cfg config.Config) error {
 	}
 
 	errCh := make(chan error, 3)
-	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSenderWithOptions(&http.Client{Timeout: cfg.WebhookRequestTimeout}, webhookworker.SenderOptions{AllowLoopback: cfg.WebhookAllowLoopback}), webhookworker.Config{
+	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{
 		RetryPolicy:  domain.RetryPolicy{MaxAttempts: cfg.WebhookMaxAttempts, InitialBackoff: cfg.WebhookRetryBase, MaxBackoff: cfg.WebhookRetryMax},
 		PollInterval: cfg.WebhookPollInterval,
 		BatchSize:    50,

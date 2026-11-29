@@ -335,10 +335,10 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, result WebhookDeliv
 		tag, err := tx.Exec(ctx, `
 			UPDATE webhook_deliveries
 			SET status=$3, attempts=$4, next_attempt_at=$5, locked_until=NULL,
-				last_attempt_at=now(), last_error=$6
+				last_attempt_at=now(), last_error=$6, aggregate_dirty=$8
 			WHERE tenant_id=$1 AND id=$2 AND status='PENDING' AND attempts=$7
 			  AND locked_until IS NOT NULL AND locked_until > now()`,
-			result.TenantID, result.DeliveryID, status, result.Attempt, nextAttemptAt, lastError, result.Attempt-1)
+			result.TenantID, result.DeliveryID, status, result.Attempt, nextAttemptAt, lastError, result.Attempt-1, !parentLocked)
 		if err != nil {
 			return err
 		}
@@ -352,6 +352,10 @@ func (s *Store) CompleteWebhookDelivery(ctx context.Context, result WebhookDeliv
 			}
 			if !updated {
 				deferred = true
+				if _, err := tx.Exec(ctx, `UPDATE webhook_deliveries SET aggregate_dirty=true WHERE tenant_id=$1 AND id=$2`,
+					result.TenantID, result.DeliveryID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -430,40 +434,28 @@ func (s *Store) ReconcileWebhookAggregates(ctx context.Context, tenantID string,
 	repaired := 0
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			WITH latest AS (
-				SELECT event_id, endpoint_id, max(generation) AS generation
-				FROM webhook_deliveries WHERE tenant_id=$1 GROUP BY event_id, endpoint_id
-			), current AS (
-				SELECT d.event_id, d.status, d.attempts, d.last_attempt_at, d.last_error
-				FROM latest l JOIN webhook_deliveries d
-				  ON d.event_id=l.event_id AND d.endpoint_id=l.endpoint_id AND d.generation=l.generation
-			), summary AS (
-				SELECT event_id, bool_and(status='SENT') AS all_sent,
-					bool_and(status IN ('SENT', 'DEAD_LETTER')) AS all_terminal,
-					COALESCE(sum(attempts), 0) AS attempts,
-					max(last_attempt_at) AS last_attempt_at
-				FROM current GROUP BY event_id
-			)
-			SELECT e.id
-			FROM outbox_events e JOIN summary s ON s.event_id=e.id
-			WHERE e.tenant_id=$1 AND s.all_terminal
-			  AND (e.status <> CASE WHEN s.all_sent THEN 'SENT' ELSE 'DEAD_LETTER' END
-			       OR e.attempts <> s.attempts
-			       OR e.last_attempt_at IS DISTINCT FROM s.last_attempt_at)
-			ORDER BY e.created_at, e.id
+			SELECT d.event_id
+			FROM webhook_deliveries d
+			JOIN outbox_events e ON e.id=d.event_id AND e.tenant_id=d.tenant_id
+			WHERE d.tenant_id=$1 AND d.aggregate_dirty
+			ORDER BY d.id
 			LIMIT $2
 			FOR UPDATE OF e SKIP LOCKED`, tenantID, limit)
 		if err != nil {
 			return err
 		}
-		var eventIDs []string
+		eventIDs := make([]string, 0)
+		seen := make(map[string]bool)
 		for rows.Next() {
 			var eventID string
 			if err := rows.Scan(&eventID); err != nil {
 				rows.Close()
 				return err
 			}
-			eventIDs = append(eventIDs, eventID)
+			if !seen[eventID] {
+				seen[eventID] = true
+				eventIDs = append(eventIDs, eventID)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -471,11 +463,25 @@ func (s *Store) ReconcileWebhookAggregates(ctx context.Context, tenantID string,
 		}
 		rows.Close()
 		for _, eventID := range eventIDs {
-			updated, err := updateWebhookEventAggregateTx(ctx, tx, tenantID, eventID)
+			var lockedEventID string
+			err := tx.QueryRow(ctx, `SELECT id::text FROM outbox_events WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+				tenantID, eventID).Scan(&lockedEventID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			updated, err := updateWebhookEventAggregateTx(ctx, tx, tenantID, lockedEventID)
 			if err != nil {
 				return err
 			}
 			if updated {
+				if _, err := tx.Exec(ctx, `
+					UPDATE webhook_deliveries SET aggregate_dirty=false
+					WHERE tenant_id=$1 AND event_id=$2 AND aggregate_dirty`, tenantID, eventID); err != nil {
+					return err
+				}
 				repaired++
 			}
 		}
