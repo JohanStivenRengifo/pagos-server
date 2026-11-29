@@ -71,8 +71,8 @@ func TestExtractOriginalsRejectsModifiedAttachment(t *testing.T) {
 	modified := bytes.Replace(fixture.Raw, []byte("100.000,00"), []byte("999.000,00"), 1)
 	wrapper := forwardedFixture(t, modified, false)
 
-	if _, err := Authenticate(wrapper, fixture.LookupTXT, bankDomain, bankFrom); !errors.Is(err, ErrUntrusted) {
-		t.Fatalf("Authenticate(wrapper) error = %v, want ErrUntrusted", err)
+	if _, err := Authenticate(wrapper, fixture.LookupTXT, bankDomain, bankFrom); !errors.Is(err, ErrDKIMBodyModified) {
+		t.Fatalf("Authenticate(wrapper) error = %v, want ErrDKIMBodyModified", err)
 	}
 }
 

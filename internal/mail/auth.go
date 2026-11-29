@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"net/mail"
+	"regexp"
 	"strings"
 
 	"github.com/emersion/go-msgauth/dkim"
+	"pagos/internal/domain"
 )
 
 type LookupTXT func(domain string) ([]string, error)
@@ -22,6 +24,7 @@ type AuthenticatedMessage struct {
 var (
 	ErrUntrusted               = errors.New("message is not authenticated by a trusted sender")
 	ErrTemporaryAuthentication = errors.New("email authentication temporarily unavailable")
+	ErrDKIMBodyModified        = errors.New("DKIM body hash does not match the received message")
 )
 
 func Authenticate(raw []byte, lookup LookupTXT, trustedDomain, expectedFrom string) (*AuthenticatedMessage, error) {
@@ -29,22 +32,50 @@ func Authenticate(raw []byte, lookup LookupTXT, trustedDomain, expectedFrom stri
 }
 
 func AuthenticateContext(ctx context.Context, raw []byte, lookup LookupTXT, trustedDomain, expectedFrom string) (*AuthenticatedMessage, error) {
+	from, err := mail.ParseAddress(expectedFrom)
+	if err != nil {
+		return nil, ErrUntrusted
+	}
+	at := strings.LastIndex(from.Address, "@")
+	if at <= 0 || at == len(from.Address)-1 {
+		return nil, ErrUntrusted
+	}
+	policies := []domain.MailSenderPolicy{{FromDomain: from.Address[at+1:], DKIMDomain: trustedDomain}}
+	return authenticatePolicy(ctx, raw, lookup, policies, expectedFrom)
+}
+
+func AuthenticatePolicy(raw []byte, lookup LookupTXT, policies []domain.MailSenderPolicy) (*AuthenticatedMessage, error) {
+	return AuthenticatePolicyContext(context.Background(), raw, lookup, policies)
+}
+
+func AuthenticatePolicyContext(ctx context.Context, raw []byte, lookup LookupTXT, policies []domain.MailSenderPolicy) (*AuthenticatedMessage, error) {
+	return authenticatePolicy(ctx, raw, lookup, policies, "")
+}
+
+func authenticatePolicy(ctx context.Context, raw []byte, lookup LookupTXT, policies []domain.MailSenderPolicy, expectedFrom string) (*AuthenticatedMessage, error) {
 	originals, err := ExtractOriginals(raw)
 	if err != nil {
 		return nil, ErrUntrusted
 	}
 	temporaryFailure := false
+	bodyModified := false
 	for _, original := range originals {
-		authenticated, err := authenticateOne(ctx, original, lookup, trustedDomain, expectedFrom)
+		authenticated, err := authenticateOne(ctx, original, lookup, policies, expectedFrom)
 		if err == nil {
 			return authenticated, nil
 		}
-		if errors.Is(err, ErrTemporaryAuthentication) {
+		switch {
+		case errors.Is(err, ErrTemporaryAuthentication):
 			temporaryFailure = true
+		case errors.Is(err, ErrDKIMBodyModified):
+			bodyModified = true
 		}
 	}
 	if temporaryFailure || ctx.Err() != nil {
 		return nil, ErrTemporaryAuthentication
+	}
+	if bodyModified {
+		return nil, ErrDKIMBodyModified
 	}
 	return nil, ErrUntrusted
 }
@@ -54,7 +85,8 @@ func AuthenticateGmailConfirmation(raw []byte, lookup LookupTXT) (*mail.Message,
 }
 
 func AuthenticateGmailConfirmationContext(ctx context.Context, raw []byte, lookup LookupTXT) (*mail.Message, error) {
-	authenticated, err := authenticateOne(ctx, raw, lookup, "gmail.com", "forwarding-noreply@google.com")
+	policies := []domain.MailSenderPolicy{{FromDomain: "google.com", DKIMDomain: "gmail.com"}}
+	authenticated, err := authenticateOne(ctx, raw, lookup, policies, "forwarding-noreply@google.com")
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +96,7 @@ func AuthenticateGmailConfirmationContext(ctx context.Context, raw []byte, looku
 	return authenticated.Message, nil
 }
 
-func authenticateOne(ctx context.Context, raw []byte, lookup LookupTXT, trustedDomain, expectedFrom string) (*AuthenticatedMessage, error) {
+func authenticateOne(ctx context.Context, raw []byte, lookup LookupTXT, policies []domain.MailSenderPolicy, expectedFrom string) (*AuthenticatedMessage, error) {
 	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(raw), &dkim.VerifyOptions{
 		LookupTXT: func(name string) ([]string, error) {
 			return lookup(name)
@@ -77,26 +109,36 @@ func authenticateOne(ctx context.Context, raw []byte, lookup LookupTXT, trustedD
 		}
 		return nil, ErrUntrusted
 	}
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, ErrUntrusted
+	}
+	from, fromErr := mail.ParseAddress(msg.Header.Get("From"))
+	fromDomain := ""
+	if fromErr == nil {
+		if at := strings.LastIndex(from.Address, "@"); at > 0 && at < len(from.Address)-1 {
+			fromDomain = strings.ToLower(from.Address[at+1:])
+		}
+	}
 	temporaryFailure := false
+	bodyModified := false
 	for _, verification := range verifications {
 		if verification.Err != nil {
 			if dkim.IsTempFail(verification.Err) {
 				temporaryFailure = true
 			}
+			if strings.Contains(strings.ToLower(verification.Err.Error()), "body hash did not verify") && policyMatches(fromDomain, verification.Domain, policies) {
+				bodyModified = true
+			}
 			continue
 		}
-		if !strings.EqualFold(verification.Domain, trustedDomain) || !signsAll(verification.HeaderKeys, "from", "to", "date", "message-id") {
-			continue
-		}
-		msg, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
+		if !policyMatches(fromDomain, verification.Domain, policies) || !signsAll(verification.HeaderKeys, "from", "to", "date", "message-id") {
 			continue
 		}
 		if !singleCriticalHeaders(msg.Header) {
 			continue
 		}
-		from, err := mail.ParseAddress(msg.Header.Get("From"))
-		if err != nil || !strings.EqualFold(from.Address, expectedFrom) {
+		if expectedFrom != "" && (fromErr != nil || !strings.EqualFold(from.Address, expectedFrom)) {
 			continue
 		}
 		if _, err := mail.ParseDate(msg.Header.Get("Date")); err != nil {
@@ -112,7 +154,22 @@ func authenticateOne(ctx context.Context, raw []byte, lookup LookupTXT, trustedD
 	if temporaryFailure || ctx.Err() != nil {
 		return nil, ErrTemporaryAuthentication
 	}
+	if bodyModified {
+		return nil, ErrDKIMBodyModified
+	}
 	return nil, ErrUntrusted
+}
+
+func policyMatches(fromDomain, dkimDomain string, policies []domain.MailSenderPolicy) bool {
+	if fromDomain == "" {
+		return false
+	}
+	for _, policy := range policies {
+		if strings.EqualFold(fromDomain, policy.FromDomain) && strings.EqualFold(dkimDomain, policy.DKIMDomain) {
+			return true
+		}
+	}
+	return false
 }
 
 func singleCriticalHeaders(header mail.Header) bool {
@@ -132,6 +189,35 @@ func headerValues(header mail.Header, name string) []string {
 		}
 	}
 	return values
+}
+
+var dkimDomainPattern = regexp.MustCompile(`(?i)(?:^|;)\s*d\s*=\s*([^;\s]+)`)
+
+func ObservedDKIMDomains(raw []byte) []string {
+	originals, err := ExtractOriginals(raw)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var result []string
+	for _, original := range originals {
+		msg, err := mail.ReadMessage(bytes.NewReader(original))
+		if err != nil {
+			continue
+		}
+		for _, signature := range headerValues(msg.Header, "DKIM-Signature") {
+			match := dkimDomainPattern.FindStringSubmatch(signature)
+			if match == nil {
+				continue
+			}
+			domainName := strings.ToLower(match[1])
+			if !seen[domainName] {
+				seen[domainName] = true
+				result = append(result, domainName)
+			}
+		}
+	}
+	return result
 }
 
 func signsAll(headers []string, required ...string) bool {
