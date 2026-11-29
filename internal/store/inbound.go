@@ -33,168 +33,160 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	if input.Payment.AmountCents <= 0 || input.Payment.Date.IsZero() || len(input.Payment.AccountSuffix) != 4 {
 		return IngestResult{}, errors.New("invalid parsed payment")
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return IngestResult{}, err
-	}
-	defer tx.Rollback(ctx)
-	now := time.Now().UTC()
-	if err := expireIntents(ctx, tx, input.TenantID, now); err != nil {
-		return IngestResult{}, err
-	}
+	var result IngestResult
+	err := s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
+		now := time.Now().UTC()
+		if err := expireIntents(ctx, tx, input.TenantID, now); err != nil {
+			return err
+		}
 
-	var messageID any
-	if input.MessageID != "" {
-		messageID = input.MessageID
-	}
-	var inboundID string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO inbound_messages
-			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
-			 from_address, to_addresses, message_date, amount_cents, account_suffix,
-			 payer_name, account_key, classification, parser_version, status, reason, raw_message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'UNMATCHED', NULL, $16)
-		ON CONFLICT DO NOTHING
-		RETURNING id`,
-		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
-		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
-		input.Payment.AmountCents, input.Payment.AccountSuffix, input.Payment.PayerName,
-		input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion, input.Raw,
-	).Scan(&inboundID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		result, err := existingIngestResult(ctx, tx, input.Source, input.MessageID, input.BodyHash)
+		var messageID any
+		if input.MessageID != "" {
+			messageID = input.MessageID
+		}
+		var inboundID string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO inbound_messages
+				(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
+				 from_address, to_addresses, message_date, amount_cents, account_suffix,
+				 payer_name, account_key, classification, parser_version, status, reason, raw_message)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'UNMATCHED', NULL, $16)
+			ON CONFLICT DO NOTHING
+			RETURNING id`,
+			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
+			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
+			input.Payment.AmountCents, input.Payment.AccountSuffix, input.Payment.PayerName,
+			input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion, input.Raw,
+		).Scan(&inboundID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			duplicate, err := existingIngestResult(ctx, tx, input.TenantID, input.Source, input.MessageID, input.BodyHash)
+			if err != nil {
+				return err
+			}
+			duplicate.Duplicate = true
+			result = duplicate
+			return nil
+		}
 		if err != nil {
-			return IngestResult{}, err
+			return fmt.Errorf("insert inbound message: %w", err)
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return IngestResult{}, err
-		}
-		result.Duplicate = true
-		return result, nil
-	}
-	if err != nil {
-		return IngestResult{}, fmt.Errorf("insert inbound message: %w", err)
-	}
 
-	var accountCount int
-	if input.Payment.AccountKey != "" {
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*) FROM tenant_accounts
-			WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
-			input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
-			return IngestResult{}, err
+		var accountCount int
+		if input.Payment.AccountKey != "" {
+			if err := tx.QueryRow(ctx, `
+				SELECT count(*) FROM tenant_accounts
+				WHERE tenant_id=$1 AND bank='BANCOLOMBIA' AND acct_last4=$2 AND account_key=$3`,
+				input.TenantID, input.Payment.AccountSuffix, input.Payment.AccountKey).Scan(&accountCount); err != nil {
+				return err
+			}
 		}
-	}
-	if accountCount != 1 {
-		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1`, inboundID); err != nil {
-			return IngestResult{}, err
+		if accountCount != 1 {
+			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='REJECTED_FOREIGN_ACCOUNT', reason='account number or key is not registered for tenant' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
+				return err
+			}
+			result = IngestResult{Status: "REJECTED_FOREIGN_ACCOUNT"}
+			return nil
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return IngestResult{}, err
-		}
-		return IngestResult{Status: "REJECTED_FOREIGN_ACCOUNT"}, nil
-	}
 
-	rows, err := tx.Query(ctx, `
-		SELECT id, expires_at FROM payment_intents
-		WHERE tenant_id=$1 AND expected_amount_cents=$2 AND status='PENDING'
-		  AND date_trunc('second', created_at) <= $3 AND grace_until >= $3 AND grace_until > $4
-		ORDER BY created_at
-		LIMIT 2
-		FOR UPDATE`, input.TenantID, input.Payment.AmountCents, input.Payment.Date, now)
-	if err != nil {
-		return IngestResult{}, err
-	}
-	var intentIDs []string
-	var intentExpiries []time.Time
-	for rows.Next() {
-		var id string
-		var expiresAt time.Time
-		if err := rows.Scan(&id, &expiresAt); err != nil {
+		rows, err := tx.Query(ctx, `
+			SELECT id, expires_at FROM payment_intents
+			WHERE tenant_id=$1 AND expected_amount_cents=$2 AND status='PENDING'
+			  AND date_trunc('second', created_at) <= $3 AND grace_until >= $3 AND grace_until > $4
+			ORDER BY created_at
+			LIMIT 2
+			FOR UPDATE`, input.TenantID, input.Payment.AmountCents, input.Payment.Date, now)
+		if err != nil {
+			return err
+		}
+		var intentIDs []string
+		var intentExpiries []time.Time
+		for rows.Next() {
+			var id string
+			var expiresAt time.Time
+			if err := rows.Scan(&id, &expiresAt); err != nil {
+				rows.Close()
+				return err
+			}
+			intentIDs = append(intentIDs, id)
+			intentExpiries = append(intentExpiries, expiresAt)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
-			return IngestResult{}, err
+			return err
 		}
-		intentIDs = append(intentIDs, id)
-		intentExpiries = append(intentExpiries, expiresAt)
-	}
-	if err := rows.Err(); err != nil {
 		rows.Close()
-		return IngestResult{}, err
-	}
-	rows.Close()
 
-	if len(intentIDs) != 1 {
-		reason := "no pending intent matches amount and date window"
-		if len(intentIDs) > 1 {
-			reason = "multiple pending intents match"
+		if len(intentIDs) != 1 {
+			reason := "no pending intent matches amount and date window"
+			if len(intentIDs) > 1 {
+				reason = "multiple pending intents match"
+			}
+			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason=$2 WHERE id=$1 AND tenant_id=$3`, inboundID, reason, input.TenantID); err != nil {
+				return err
+			}
+			result = IngestResult{Status: "UNMATCHED"}
+			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason=$2 WHERE id=$1`, inboundID, reason); err != nil {
-			return IngestResult{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return IngestResult{}, err
-		}
-		return IngestResult{Status: "UNMATCHED"}, nil
-	}
 
-	intentID := intentIDs[0]
-	paidAt := time.Now().UTC()
-	late := paidAt.After(intentExpiries[0]) || input.Payment.Date.After(intentExpiries[0])
-	intentStatus, inboundStatus, eventType := "PAID", "MATCHED", "payment.confirmed"
-	if late {
-		intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", "payment.late_matched"
-	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE payment_intents
-		SET status=$2, paid_at=$3, matched_message_id=$4
-		WHERE id=$1 AND status='PENDING'`, intentID, intentStatus, paidAt, inboundID)
+		intentID := intentIDs[0]
+		paidAt := time.Now().UTC()
+		late := paidAt.After(intentExpiries[0]) || input.Payment.Date.After(intentExpiries[0])
+		intentStatus, inboundStatus, eventType := "PAID", "MATCHED", "payment.confirmed"
+		if late {
+			intentStatus, inboundStatus, eventType = "LATE_MATCHED", "LATE_MATCHED", "payment.late_matched"
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE payment_intents
+			SET status=$3, paid_at=$4, matched_message_id=$5
+			WHERE id=$1 AND tenant_id=$2 AND status='PENDING'`, intentID, input.TenantID, intentStatus, paidAt, inboundID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason='intent was already matched' WHERE id=$1 AND tenant_id=$2`, inboundID, input.TenantID); err != nil {
+				return err
+			}
+			result = IngestResult{Status: "UNMATCHED"}
+			return nil
+		}
+		payload, err := json.Marshal(struct {
+			PaymentIntentID string    `json:"payment_intent_id"`
+			AmountCents     int64     `json:"amount_cents"`
+			PaidAt          time.Time `json:"paid_at"`
+		}{intentID, input.Payment.AmountCents, paidAt})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
+			VALUES ($1, $2, $4, $3)
+			ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload, eventType); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE inbound_messages
+			SET status=$2, matched_payment_intent_id=$3
+			WHERE id=$1 AND tenant_id=$4`, inboundID, inboundStatus, intentID, input.TenantID); err != nil {
+			return err
+		}
+		result = IngestResult{Status: inboundStatus, PaymentIntentID: intentID}
+		return nil
+	})
 	if err != nil {
 		return IngestResult{}, err
 	}
-	if tag.RowsAffected() != 1 {
-		if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET status='UNMATCHED', reason='intent was already matched' WHERE id=$1`, inboundID); err != nil {
-			return IngestResult{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return IngestResult{}, err
-		}
-		return IngestResult{Status: "UNMATCHED"}, nil
-	}
-	payload, err := json.Marshal(struct {
-		PaymentIntentID string    `json:"payment_intent_id"`
-		AmountCents     int64     `json:"amount_cents"`
-		PaidAt          time.Time `json:"paid_at"`
-	}{intentID, input.Payment.AmountCents, paidAt})
-	if err != nil {
-		return IngestResult{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
-		VALUES ($1, $2, $4, $3)
-		ON CONFLICT DO NOTHING`, input.TenantID, intentID, payload, eventType); err != nil {
-		return IngestResult{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE inbound_messages
-		SET status=$2, matched_payment_intent_id=$3
-		WHERE id=$1`, inboundID, inboundStatus, intentID); err != nil {
-		return IngestResult{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return IngestResult{}, err
-	}
-	return IngestResult{Status: inboundStatus, PaymentIntentID: intentID}, nil
+	return result, nil
 }
 
-func existingIngestResult(ctx context.Context, tx pgx.Tx, source, messageID string, bodyHash [32]byte) (IngestResult, error) {
+func existingIngestResult(ctx context.Context, tx pgx.Tx, tenantID, source, messageID string, bodyHash [32]byte) (IngestResult, error) {
 	var result IngestResult
 	var matchedID *string
 	err := tx.QueryRow(ctx, `
 		SELECT status, matched_payment_intent_id::text
 		FROM inbound_messages
-		WHERE source=$1 AND (message_id=$2 OR body_hash=$3)
+		WHERE tenant_id=$1 AND source=$2 AND (message_id=$3 OR body_hash=$4)
 		ORDER BY received_at
-		LIMIT 1`, source, messageID, bodyHash[:]).Scan(&result.Status, &matchedID)
+		LIMIT 1`, tenantID, source, messageID, bodyHash[:]).Scan(&result.Status, &matchedID)
 	if err != nil {
 		return IngestResult{}, err
 	}
@@ -212,42 +204,37 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 	if input.MessageID != "" {
 		messageID = input.MessageID
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	return s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
+		var inboundID string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO inbound_messages
+				(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
+				 from_address, to_addresses, payer_name, account_key, classification, parser_version,
+				 status, reason, raw_message)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			ON CONFLICT DO NOTHING
+			RETURNING id`,
+			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
+			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses),
+			input.PayerName, input.AccountKey, input.Classification, input.ParserVersion,
+			reviewStatus(input.Status), input.Reason, input.Raw,
+		).Scan(&inboundID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var stored int64
+		if err := tx.QueryRow(ctx, `SELECT review_storage_bytes FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&stored); err != nil {
+			return err
+		}
+		if stored > MaxReviewStorageBytes-int64(len(input.Raw)) {
+			return ErrReviewQuotaExceeded
+		}
+		_, err = tx.Exec(ctx, `UPDATE tenants SET review_storage_bytes=review_storage_bytes+$2 WHERE id=$1`, input.TenantID, len(input.Raw))
 		return err
-	}
-	defer tx.Rollback(ctx)
-	var inboundID string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO inbound_messages
-			(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
-			 from_address, to_addresses, payer_name, account_key, classification, parser_version,
-			 status, reason, raw_message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-		ON CONFLICT DO NOTHING
-		RETURNING id`,
-		input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
-		nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses),
-		input.PayerName, input.AccountKey, input.Classification, input.ParserVersion,
-		reviewStatus(input.Status), input.Reason, input.Raw,
-	).Scan(&inboundID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return tx.Commit(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	var stored int64
-	if err := tx.QueryRow(ctx, `SELECT review_storage_bytes FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&stored); err != nil {
-		return err
-	}
-	if stored > MaxReviewStorageBytes-int64(len(input.Raw)) {
-		return ErrReviewQuotaExceeded
-	}
-	if _, err := tx.Exec(ctx, `UPDATE tenants SET review_storage_bytes=review_storage_bytes+$2 WHERE id=$1`, input.TenantID, len(input.Raw)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 var gmailCodePattern = regexp.MustCompile(`^[0-9]{6,12}$`)
@@ -256,25 +243,35 @@ func (s *Store) SaveGmailConfirmation(ctx context.Context, tenantID, code string
 	if !gmailCodePattern.MatchString(code) {
 		return errors.New("invalid Gmail confirmation code")
 	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO gmail_confirmations
-			(tenant_id, code, sender, subject, received_at, expires_at)
-		VALUES ($1, $2, 'forwarding-noreply@google.com', 'Gmail Forwarding Confirmation', $3, $4)`,
-		tenantID, code, receivedAt, receivedAt.Add(15*time.Minute))
-	return err
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO gmail_confirmations
+				(tenant_id, code, sender, subject, received_at, expires_at)
+			VALUES ($1, $2, 'forwarding-noreply@google.com', 'Gmail Forwarding Confirmation', $3, $4)`,
+			tenantID, code, receivedAt, receivedAt.Add(15*time.Minute))
+		return err
+	})
 }
 
 func (s *Store) LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error) {
 	var code string
-	err := s.pool.QueryRow(ctx, `
-		SELECT code FROM gmail_confirmations
-		WHERE tenant_id=$1 AND expires_at > $2
-		ORDER BY received_at DESC
-		LIMIT 1`, tenantID, now).Scan(&code)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+	var found bool
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT code FROM gmail_confirmations
+			WHERE tenant_id=$1 AND expires_at > $2
+			ORDER BY received_at DESC
+			LIMIT 1`, tenantID, now).Scan(&code)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	if err != nil {
+		return "", false, err
 	}
-	return code, err == nil, err
+	return code, found, nil
 }
 
 func (s *Store) ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]InboundMessage, error) {
@@ -287,31 +284,44 @@ func (s *Store) ListInboundMessages(ctx context.Context, tenantID, status string
 	}
 	query += ` ORDER BY received_at DESC LIMIT $` + strconv.Itoa(len(args)+1) + ` OFFSET $` + strconv.Itoa(len(args)+2)
 	args = append(args, limit, offset)
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var messages []InboundMessage
-	for rows.Next() {
-		message, err := scanInboundMessage(rows, false)
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		messages = append(messages, message)
-	}
-	return messages, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			message, err := scanInboundMessage(rows, false)
+			if err != nil {
+				return err
+			}
+			messages = append(messages, message)
+		}
+		return rows.Err()
+	})
+	return messages, err
 }
 
 func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (InboundMessage, bool, error) {
-	message, err := scanInboundMessage(s.pool.QueryRow(ctx, `
-		SELECT `+inboundMessageColumns+`
-		FROM inbound_messages
-		WHERE tenant_id=$1 AND id=$2`, tenantID, id), true)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return InboundMessage{}, false, nil
+	var message InboundMessage
+	var found bool
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var err error
+		message, err = scanInboundMessage(tx.QueryRow(ctx, `
+			SELECT `+inboundMessageColumns+`
+			FROM inbound_messages
+			WHERE tenant_id=$1 AND id=$2`, tenantID, id), true)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	if err != nil {
+		return InboundMessage{}, false, err
 	}
-	return message, err == nil, err
+	return message, found, nil
 }
 
 func reviewStatus(status string) string {

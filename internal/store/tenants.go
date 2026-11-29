@@ -87,23 +87,30 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	inboundHash := sha256.Sum256([]byte(inboundToken))
 	apiHash := sha256.Sum256([]byte(apiKey))
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	var tenantID string
+	if err := s.pool.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&tenantID); err != nil {
 		return CreatedTenant{}, err
 	}
-	defer tx.Rollback(ctx)
 	var tenant Tenant
-	err = tx.QueryRow(ctx, `
-		INSERT INTO tenants
-			(registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain,
-			 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, registered_email, account_suffix, intent_ttl_seconds,
-			grace_window_seconds, email_provider, mail_policies`,
-		email, input.AccountSuffix, inboundHash[:], apiHash[:], domainName,
-		ttlSeconds, graceSeconds, provider, policyJSON,
-	).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
-		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies)
+	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO tenants
+				(id, registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain,
+				 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING id, registered_email, account_suffix, intent_ttl_seconds,
+				grace_window_seconds, email_provider, mail_policies`,
+			tenantID, email, input.AccountSuffix, inboundHash[:], apiHash[:], domainName,
+			ttlSeconds, graceSeconds, provider, policyJSON,
+		).Scan(&tenant.ID, &tenant.RegisteredEmail, &tenant.AccountSuffix, &ttlSeconds,
+			&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+			VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey)
+		return err
+	})
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_tenants_registered_email" {
@@ -113,15 +120,7 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
-		VALUES ($1, 'BANCOLOMBIA', $2, $3)`, tenant.ID, input.AccountSuffix, accountKey); err != nil {
-		return CreatedTenant{}, err
-	}
 	tenant.Accounts = []TenantAccount{{TenantID: tenant.ID, Bank: "BANCOLOMBIA", Last4: input.AccountSuffix, Key: accountKey}}
-	if err := tx.Commit(ctx); err != nil {
-		return CreatedTenant{}, err
-	}
 	return CreatedTenant{
 		Tenant:         tenant,
 		InboundAddress: "t_" + inboundToken + "@" + domainName,
@@ -185,14 +184,16 @@ func (s *Store) UpdateMailPolicy(ctx context.Context, tenantID string, policies 
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE tenants SET mail_policies=$2 WHERE id=$1`, tenantID, raw)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return errNoTenant
-	}
-	return nil
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE tenants SET mail_policies=$2 WHERE id=$1`, tenantID, raw)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errNoTenant
+		}
+		return nil
+	})
 }
 
 func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error {
@@ -204,31 +205,28 @@ func (s *Store) UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, 
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=$1)`, tenantID).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrTenantNotFound
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (tenant_id, bank, acct_last4) DO UPDATE SET account_key=EXCLUDED.account_key`,
-		tenantID, bank, last4, normalizedKey)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return fmt.Errorf("%w: account key already registered", ErrInvalidInput)
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=$1)`, tenantID).Scan(&exists); err != nil {
+			return err
 		}
-		return err
-	}
-	return tx.Commit(ctx)
+		if !exists {
+			return ErrTenantNotFound
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (tenant_id, bank, acct_last4) DO UPDATE SET account_key=EXCLUDED.account_key`,
+			tenantID, bank, last4, normalizedKey)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return fmt.Errorf("%w: account key already registered", ErrInvalidInput)
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 var errNoTenant = ErrTenantNotFound
@@ -248,21 +246,24 @@ func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, tenant_id, bank, acct_last4, account_key
-		FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenant.ID)
-	if err != nil {
-		return Tenant{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var account TenantAccount
-		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key); err != nil {
-			return Tenant{}, err
+	err = s.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, tenant_id, bank, acct_last4, account_key
+			FROM tenant_accounts WHERE tenant_id=$1 ORDER BY created_at`, tenant.ID)
+		if err != nil {
+			return err
 		}
-		tenant.Accounts = append(tenant.Accounts, account)
-	}
-	return tenant, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var account TenantAccount
+			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key); err != nil {
+				return err
+			}
+			tenant.Accounts = append(tenant.Accounts, account)
+		}
+		return rows.Err()
+	})
+	return tenant, err
 }
 
 func canonicalMailPolicies(policies []MailSenderPolicy) ([]MailSenderPolicy, error) {

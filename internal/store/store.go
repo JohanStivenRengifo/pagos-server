@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -47,8 +46,4 @@ func (s *Store) Ping(ctx context.Context) error {
 
 func (s *Store) Close() {
 	s.pool.Close()
-}
-
-func (s *Store) begin(ctx context.Context) (pgx.Tx, error) {
-	return s.pool.Begin(ctx)
 }

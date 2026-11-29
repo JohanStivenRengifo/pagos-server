@@ -1,0 +1,417 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type rlsFixture struct {
+	tenantID  string
+	accountID string
+	intentID  string
+	inboundID string
+	gmailID   string
+	outboxID  string
+}
+
+type rlsTableCase struct {
+	table         string
+	attackerID    string
+	victimID      string
+	updateSQL     string
+	valueColumn   string
+	victimValue   string
+	attackerValue string
+}
+
+func TestRLSPreventsCrossTenantReadsAndWritesWithoutTenantFilter(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("clean test database: %v", err)
+	}
+
+	var enabled, forced int
+	if err := admin.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE relrowsecurity), count(*) FILTER (WHERE relforcerowsecurity)
+		FROM pg_class
+		WHERE relnamespace = 'public'::regnamespace
+		  AND relname = ANY($1::text[])`, []string{
+		"tenant_accounts", "payment_intents", "inbound_messages", "gmail_confirmations", "outbox_events",
+	}).Scan(&enabled, &forced); err != nil {
+		t.Fatalf("inspect RLS settings: %v", err)
+	}
+	if enabled != 5 || forced != 5 {
+		t.Fatalf("tables with RLS enabled/forced = %d/%d, want 5/5", enabled, forced)
+	}
+
+	attacker := seedRLSTenant(t, admin, "attacker")
+	victim := seedRLSTenant(t, admin, "victim")
+	rlsPool := openRLSRolePool(t, admin)
+	cases := []rlsTableCase{
+		{
+			table: "tenant_accounts", attackerID: attacker.accountID, victimID: victim.accountID,
+			updateSQL:   `UPDATE tenant_accounts SET account_key=account_key || '-attacker'`,
+			valueColumn: "account_key", victimValue: "victim-key", attackerValue: "attacker-key-attacker",
+		},
+		{
+			table: "payment_intents", attackerID: attacker.intentID, victimID: victim.intentID,
+			updateSQL:   `UPDATE payment_intents SET status='EXPIRED'`,
+			valueColumn: "status", victimValue: "PENDING", attackerValue: "EXPIRED",
+		},
+		{
+			table: "inbound_messages", attackerID: attacker.inboundID, victimID: victim.inboundID,
+			updateSQL:   `UPDATE inbound_messages SET status='REVIEW'`,
+			valueColumn: "status", victimValue: "UNMATCHED", attackerValue: "REVIEW",
+		},
+		{
+			table: "gmail_confirmations", attackerID: attacker.gmailID, victimID: victim.gmailID,
+			updateSQL:   `UPDATE gmail_confirmations SET code='87654321'`,
+			valueColumn: "code", victimValue: "12345678", attackerValue: "87654321",
+		},
+		{
+			table: "outbox_events", attackerID: attacker.outboxID, victimID: victim.outboxID,
+			updateSQL:   `UPDATE outbox_events SET status='FAILED'`,
+			valueColumn: "status", victimValue: "PENDING", attackerValue: "FAILED",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.table+" without tenant setting", func(t *testing.T) {
+			var count int
+			if err := rlsPool.QueryRow(ctx, `SELECT count(*) FROM `+tc.table).Scan(&count); err != nil {
+				t.Fatalf("unfiltered read: %v", err)
+			}
+			if count != 0 {
+				t.Fatalf("unfiltered row count = %d, want 0", count)
+			}
+		})
+	}
+
+	t.Run("attacker tenant context", func(t *testing.T) {
+		tx, err := rlsPool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin transaction: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, attacker.tenantID); err != nil {
+			t.Fatalf("set tenant context: %v", err)
+		}
+
+		for _, tc := range cases {
+			ids, err := queryUnfilteredIDs(ctx, tx, tc.table)
+			if err != nil {
+				t.Fatalf("%s unfiltered read: %v", tc.table, err)
+			}
+			if len(ids) != 1 || ids[0] != tc.attackerID {
+				t.Errorf("%s visible IDs = %v, want only %s", tc.table, ids, tc.attackerID)
+			}
+			tag, err := tx.Exec(ctx, tc.updateSQL)
+			if err != nil {
+				t.Fatalf("%s unfiltered update: %v", tc.table, err)
+			}
+			if tag.RowsAffected() != 1 {
+				t.Errorf("%s updated rows = %d, want 1", tc.table, tag.RowsAffected())
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit transaction: %v", err)
+		}
+	})
+
+	for _, tc := range cases {
+		t.Run(tc.table+" victim unchanged", func(t *testing.T) {
+			var victimValue, attackerValue string
+			if err := admin.QueryRow(ctx, `SELECT `+tc.valueColumn+` FROM `+tc.table+` WHERE id=$1`, tc.victimID).Scan(&victimValue); err != nil {
+				t.Fatalf("read victim row: %v", err)
+			}
+			if err := admin.QueryRow(ctx, `SELECT `+tc.valueColumn+` FROM `+tc.table+` WHERE id=$1`, tc.attackerID).Scan(&attackerValue); err != nil {
+				t.Fatalf("read attacker row: %v", err)
+			}
+			if victimValue != tc.victimValue {
+				t.Fatalf("victim %s = %q, want %q", tc.valueColumn, victimValue, tc.victimValue)
+			}
+			if attackerValue != tc.attackerValue {
+				t.Fatalf("attacker %s = %q, want %q", tc.valueColumn, attackerValue, tc.attackerValue)
+			}
+		})
+	}
+}
+
+func TestWithTenantTxSetsLocalContextAndHandlesCommitAndRollback(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("clean test database: %v", err)
+	}
+	fixture := seedRLSTenant(t, admin, "transaction")
+	rlsPool := openRLSRolePool(t, admin)
+	repo := &Store{pool: rlsPool}
+
+	if err := repo.withTenantTx(ctx, fixture.tenantID, func(tx pgx.Tx) error {
+		var setting string
+		if err := tx.QueryRow(ctx, `SELECT current_setting('app.tenant_id', true)`).Scan(&setting); err != nil {
+			return err
+		}
+		if setting != fixture.tenantID {
+			t.Errorf("tenant setting = %q, want %q", setting, fixture.tenantID)
+		}
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM tenant_accounts`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			t.Errorf("visible account count = %d, want 1", count)
+		}
+		_, err := tx.Exec(ctx, `UPDATE tenant_accounts SET account_key='committed' WHERE id=$1`, fixture.accountID)
+		return err
+	}); err != nil {
+		t.Fatalf("withTenantTx() commit error = %v", err)
+	}
+
+	var setting, accountKey string
+	if err := rlsPool.QueryRow(ctx, `SELECT current_setting('app.tenant_id', true)`).Scan(&setting); err != nil {
+		t.Fatalf("read tenant setting after commit: %v", err)
+	}
+	if setting != "" {
+		t.Fatalf("tenant setting leaked after commit: %q", setting)
+	}
+	if err := admin.QueryRow(ctx, `SELECT account_key FROM tenant_accounts WHERE id=$1`, fixture.accountID).Scan(&accountKey); err != nil {
+		t.Fatalf("read committed account: %v", err)
+	}
+	if accountKey != "committed" {
+		t.Fatalf("committed account key = %q, want committed", accountKey)
+	}
+
+	rollback := errors.New("rollback transaction")
+	err := repo.withTenantTx(ctx, fixture.tenantID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE tenant_accounts SET account_key='rolled-back' WHERE id=$1`, fixture.accountID); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("withTenantTx() rollback error = %v, want %v", err, rollback)
+	}
+	if err := admin.QueryRow(ctx, `SELECT account_key FROM tenant_accounts WHERE id=$1`, fixture.accountID).Scan(&accountKey); err != nil {
+		t.Fatalf("read account after rollback: %v", err)
+	}
+	if accountKey != "committed" {
+		t.Fatalf("account key after rollback = %q, want committed", accountKey)
+	}
+}
+
+func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("clean test database: %v", err)
+	}
+	rlsPool := openRLSRolePool(t, admin)
+	repo := &Store{pool: rlsPool}
+
+	tenantA, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "rls-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant() error = %v", err)
+	}
+	tenantB, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "rls-b@example.com", AccountSuffix: "9876", AccountKey: "@ejemplo9876", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant() second tenant error = %v", err)
+	}
+	resolved, ok, err := repo.TenantByAPIKey(ctx, tenantA.APIKey)
+	if err != nil || !ok || resolved.ID != tenantA.ID || len(resolved.Accounts) != 1 {
+		t.Fatalf("TenantByAPIKey() = %+v, %v, %v", resolved, ok, err)
+	}
+
+	intent, err := repo.CreatePaymentIntent(ctx, tenantA.ID, "rls-order", 100000, time.Hour)
+	if err != nil {
+		t.Fatalf("CreatePaymentIntent() error = %v", err)
+	}
+	if _, ok, err := repo.GetPaymentIntent(ctx, tenantB.ID, intent.ID); err != nil || ok {
+		t.Fatalf("cross-tenant GetPaymentIntent() = %v, %v", ok, err)
+	}
+	intents, err := repo.ListPaymentIntents(ctx, tenantA.ID, 10, 0)
+	if err != nil || len(intents) != 1 || intents[0].ID != intent.ID {
+		t.Fatalf("ListPaymentIntents() = %+v, %v", intents, err)
+	}
+
+	if err := repo.SaveGmailConfirmation(ctx, tenantA.ID, "12345678", time.Now()); err != nil {
+		t.Fatalf("SaveGmailConfirmation() error = %v", err)
+	}
+	if code, ok, err := repo.LatestGmailConfirmation(ctx, tenantA.ID, time.Now()); err != nil || !ok || code != "12345678" {
+		t.Fatalf("LatestGmailConfirmation() = %q, %v, %v", code, ok, err)
+	}
+	if _, ok, err := repo.LatestGmailConfirmation(ctx, tenantB.ID, time.Now()); err != nil || ok {
+		t.Fatalf("cross-tenant LatestGmailConfirmation() = %v, %v", ok, err)
+	}
+
+	hash := sha256.Sum256([]byte("rls review"))
+	if err := repo.RecordReview(ctx, ReviewMessage{
+		TenantID: tenantA.ID, Source: "bancolombia", BodyHash: hash, Status: "REVIEW", Raw: []byte("rls review"),
+	}); err != nil {
+		t.Fatalf("RecordReview() error = %v", err)
+	}
+	messages, err := repo.ListInboundMessages(ctx, tenantA.ID, "REVIEW", 10, 0)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("ListInboundMessages() = %+v, %v", messages, err)
+	}
+	if _, ok, err := repo.GetInboundMessage(ctx, tenantB.ID, messages[0].ID); err != nil || ok {
+		t.Fatalf("cross-tenant GetInboundMessage() = %v, %v", ok, err)
+	}
+	if _, ok, err := repo.GetInboundMessage(ctx, tenantA.ID, messages[0].ID); err != nil || !ok {
+		t.Fatalf("GetInboundMessage() = %v, %v", ok, err)
+	}
+
+	if err := repo.UpsertTenantAccount(ctx, tenantA.ID, "BANCOLOMBIA", "4321", "3000000000"); err != nil {
+		t.Fatalf("UpsertTenantAccount() error = %v", err)
+	}
+	result, err := repo.IngestBankMessage(ctx, testBankMessage(tenantA.ID, "<rls-bank@example.com>", intent.ExpectedAmountCents, time.Now()))
+	if err != nil || result.Status != "MATCHED" || result.PaymentIntentID != intent.ID {
+		t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
+	}
+	var outboxCount int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE tenant_id=$1`, tenantA.ID).Scan(&outboxCount); err != nil {
+		t.Fatalf("count outbox events: %v", err)
+	}
+	if outboxCount != 1 {
+		t.Fatalf("outbox count = %d, want 1", outboxCount)
+	}
+}
+
+func seedRLSTenant(t *testing.T, pool *pgxpool.Pool, name string) rlsFixture {
+	t.Helper()
+	ctx := context.Background()
+	var fixture rlsFixture
+	email := name + "@rls.example.com"
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO tenants (registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain)
+		VALUES ($1, '4321', sha256(convert_to($1, 'UTF8')), sha256(convert_to($2, 'UTF8')), 'in.example.com')
+		RETURNING id`, email, name+"-api").Scan(&fixture.tenantID); err != nil {
+		t.Fatalf("create %s tenant: %v", name, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
+		VALUES ($1, 'BANCOLOMBIA', '4321', $2) RETURNING id`, fixture.tenantID, name+"-key").Scan(&fixture.accountID); err != nil {
+		t.Fatalf("create %s account: %v", name, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO payment_intents (tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at, grace_until)
+		VALUES ($1, 100001, $2, sha256(convert_to($2, 'UTF8')), now() + interval '1 hour', now() + interval '2 hours')
+		RETURNING id`, fixture.tenantID, name+"-intent").Scan(&fixture.intentID); err != nil {
+		t.Fatalf("create %s intent: %v", name, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO inbound_messages (tenant_id, source, message_id, body_hash, status, raw_message)
+		VALUES ($1, 'bancolombia', $2, sha256(convert_to($2, 'UTF8')), 'UNMATCHED', convert_to($2, 'UTF8')) RETURNING id`,
+		fixture.tenantID, name+"-message").Scan(&fixture.inboundID); err != nil {
+		t.Fatalf("create %s inbound message: %v", name, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO gmail_confirmations (tenant_id, code, sender, subject, expires_at)
+		VALUES ($1, '12345678', 'forwarding-noreply@google.com', 'Gmail Forwarding Confirmation', now() + interval '15 minutes')
+		RETURNING id`, fixture.tenantID).Scan(&fixture.gmailID); err != nil {
+		t.Fatalf("create %s Gmail confirmation: %v", name, err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO outbox_events (tenant_id, payment_intent_id, type, payload)
+		VALUES ($1, $2::uuid, 'payment.confirmed', jsonb_build_object('payment_intent_id', $2::uuid)) RETURNING id`,
+		fixture.tenantID, fixture.intentID).Scan(&fixture.outboxID); err != nil {
+		t.Fatalf("create %s outbox event: %v", name, err)
+	}
+	return fixture
+}
+
+func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
+	role := fmt.Sprintf("pagos_rls_test_%d", time.Now().UnixNano())
+	password := role + "_password"
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+pgx.Identifier{role}.Sanitize()+` LOGIN PASSWORD '`+password+`'`); err != nil {
+		t.Fatalf("create RLS role: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		quotedRole := pgx.Identifier{role}.Sanitize()
+		if _, err := admin.Exec(cleanupCtx, `DROP OWNED BY `+quotedRole); err != nil {
+			t.Errorf("drop RLS role privileges: %v", err)
+		}
+		if _, err := admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+quotedRole); err != nil {
+			t.Errorf("drop RLS role: %v", err)
+		}
+	})
+	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant schema usage: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant table privileges: %v", err)
+	}
+
+	var superuser, bypassRLS bool
+	if err := admin.QueryRow(ctx, `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname=$1`, role).Scan(&superuser, &bypassRLS); err != nil {
+		t.Fatalf("inspect RLS role: %v", err)
+	}
+	if superuser || bypassRLS {
+		t.Fatalf("RLS role privileges: superuser=%v bypassrls=%v, want both false", superuser, bypassRLS)
+	}
+	var ownedTables int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tableowner=$1`, role).Scan(&ownedTables); err != nil {
+		t.Fatalf("inspect RLS role ownership: %v", err)
+	}
+	if ownedTables != 0 {
+		t.Fatalf("RLS role owns %d tables, want 0", ownedTables)
+	}
+
+	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("parse RLS database URL: %v", err)
+	}
+	cfg.ConnConfig.User = role
+	cfg.ConnConfig.Password = password
+	cfg.MaxConns = 1
+	cfg.MinConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("connect RLS role: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func queryUnfilteredIDs(ctx context.Context, tx pgx.Tx, table string) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM `+table+` ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
