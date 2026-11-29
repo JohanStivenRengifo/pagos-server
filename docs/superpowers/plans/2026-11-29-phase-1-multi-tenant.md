@@ -33,7 +33,7 @@
 
 ### Task 1: RLS foundation and tenant-scoped store transactions
 
-**Files:** migrations `004_rls_identity.sql`, `internal/store/rls.go`, tenant-owned repositories/tests, test role setup.
+**Files:** migrations `004_rls_identity.sql` and `005_tenant_inbound_dedupe.sql`, `internal/store/rls.go`, tenant-owned repositories/tests, test role setup.
 **Interfaces:** `withTenantTx(ctx, tenantID, fn)`; every tenant-owned read/write sets `app.tenant_id` locally and keeps explicit filters.
 - [ ] Write failing cross-tenant RLS tests using a dedicated non-BYPASSRLS role.
 - [ ] Implement RLS policies on `tenant_accounts`, `payment_intents`, `inbound_messages`, `gmail_confirmations`, `outbox_events` and new tenant-owned tables.
@@ -42,7 +42,7 @@
 
 ### Task 2: Users, memberships, API keys, scopes, rotation, and audit
 
-**Files:** migration `005_identity_keys_audit.sql`, domain identity ports/types, store identity adapter, HTTP admin/key endpoints/tests, ADR.
+**Files:** migration `006_identity_keys_audit.sql`, domain identity ports/types, store identity adapter, HTTP admin/key endpoints/tests, ADR.
 **Interfaces:** `domain.User`, `Membership`, `APIKey`, `Scope`, `AuditEntry`; key resolution returns tenant, scopes, key ID; append-only audit port.
 - [ ] Write failing tests for roles/scopes, two-key rotation overlap, immediate revocation, last_used_at, and audit immutability.
 - [ ] Implement 256-bit key secrets with visible prefix and SHA-256 storage; migrate legacy tenant key.
@@ -52,7 +52,7 @@
 
 ### Task 3: Tenant state, verified accounts, and onboarding rotation
 
-**Files:** migration `006_tenant_onboarding.sql`, domain onboarding ports, store/service/HTTP/SMTP changes/tests.
+**Files:** migration `007_tenant_onboarding.sql`, domain onboarding ports, store/service/HTTP/SMTP changes/tests.
 **Interfaces:** tenant `ACTIVE|SUSPENDED|DELETED`, plan/quotas; account `verified`; inbound address rotation; verification challenge amount.
 - [ ] Write failing tests for suspension API 403/SMTP TENANT_SUSPENDED, unverified-account rejection, address rotation, and end-to-end Gmail + transfer verification.
 - [ ] Implement status/quota columns and verified accounts; new accounts start unverified, migrated accounts are explicitly trusted.
@@ -62,7 +62,7 @@
 
 ### Task 4: Signed webhook delivery with retries and replay
 
-**Files:** migration `007_webhooks.sql`, domain webhook ports, store outbox adapter, worker/delivery adapter, HTTP management/tests.
+**Files:** migration `008_webhooks.sql`, domain webhook ports, store outbox adapter, worker/delivery adapter, HTTP management/tests.
 **Interfaces:** webhook endpoint/secret, event envelope `event_id`, HMAC-SHA256 timestamp signature, retry policy, dead-letter and manual replay.
 - [ ] Write failing receiver tests for signature/timestamp/replay, retry/backoff/jitter, dead-letter, manual replay, and idempotent event IDs.
 - [ ] Rename/emit required event types transactionally: `payment_intent.matched`, `.late_matched`, `.expired`, `review_required`, `inbound.rejected`, `tenant.silent`.
@@ -81,7 +81,7 @@
 
 ### Task 6: Encrypted raw-mail retention and payer deletion
 
-**Files:** ADR, migration `008_retention.sql`, domain cipher/retention ports, AES-GCM adapter, purge/deletion jobs, HTTP endpoint/tests.
+**Files:** ADR, migration `010_retention.sql`, domain cipher/retention ports, AES-GCM adapter, purge/deletion jobs, HTTP endpoint/tests.
 **Interfaces:** 32-byte env key + key version, AES-256-GCM encrypt/decrypt, configurable TTL default 30 days, idempotent purge, payer-data deletion.
 - [ ] Write failing tests for round-trip encryption, key-version rotation, TTL purge/idempotency, and payer deletion/anonymization.
 - [ ] Implement ciphertext columns and adapter; never log/return plaintext outside authorized detail paths.
