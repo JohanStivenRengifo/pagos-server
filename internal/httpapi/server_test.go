@@ -66,6 +66,24 @@ type fakeStore struct {
 	lastReconciliationIntentID   string
 	lastReconciliationTransferID string
 	lastReconciliationReason     string
+	fraudStatus                  domain.FraudSignalNetworkStatus
+	fraudStatusErr               error
+	fraudConsent                 domain.FraudSignalConsent
+	fraudConsentErr              error
+	fraudReport                  domain.FraudSignal
+	fraudReportErr               error
+	fraudSummary                 *domain.FraudSignalSummary
+	fraudLookupErr               error
+	fraudChange                  domain.FraudSignal
+	fraudChangeErr               error
+	lastFraudTenant              string
+	lastFraudTerms               string
+	lastFraudReport              domain.FraudSignalReport
+	lastFraudKind                domain.FraudSignalKind
+	lastFraudIdentifier          string
+	lastFraudSignalID            string
+	lastFraudReason              string
+	lastFraudAction              string
 	rateWindows                  map[string]fakeRateWindow
 	rateLimitCalls               int
 	rateLimitErr                 error

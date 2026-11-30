@@ -26,6 +26,12 @@ func newTestStore(t *testing.T) *Store {
 		SET evaluations=0, incidents_opened=0, recoveries=0, silent_tenants=0, last_evaluated_at=NULL`); err != nil {
 		t.Fatalf("reset silent tenant metrics: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE fraud_signal_network_config
+		SET enabled=false, hmac_salt=NULL, terms_version='2026-11-30', updated_at=now()
+		WHERE singleton`); err != nil {
+		t.Fatalf("reset fraud signal network: %v", err)
+	}
 	return &Store{pool: pool, rawMailCipher: testutil.RawMailCipher(t)}
 }
 

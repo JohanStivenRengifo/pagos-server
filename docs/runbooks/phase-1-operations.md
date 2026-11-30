@@ -24,6 +24,7 @@ Hay tres controles independientes:
 | Gestionar webhooks, eventos y replay | `webhooks:manage` | Sin requisito adicional |
 | Crear desafío de cuenta | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
 | Gestionar usuarios, membresías, API keys y auditoría | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
+| Consentir, reportar, consultar, disputar o retirar señales | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
 | Borrar datos de pagador | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
 | Rutas `/v1/admin/*` | `ADMIN_TOKEN` | No aplica |
 
@@ -115,6 +116,9 @@ TO pagos_runtime;
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
 GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO pagos_runtime;
+GRANT SELECT ON fraud_signal_network_config TO pagos_runtime;
+GRANT SELECT, INSERT, UPDATE ON fraud_signal_consents, fraud_signal_reports TO pagos_runtime;
+GRANT EXECUTE ON FUNCTION fraud_signal_threshold(uuid, text, bytea, timestamptz) TO pagos_runtime;
 
 GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
 GRANT SELECT ON retention_plans TO pagos_runtime;
@@ -124,6 +128,8 @@ REVOKE ALL ON schema_migrations FROM pagos_runtime;
 REVOKE CREATE ON SCHEMA public FROM pagos_runtime;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM pagos_runtime;
 REVOKE UPDATE, DELETE, TRUNCATE ON payment_reconciliations FROM pagos_runtime;
+REVOKE UPDATE, DELETE, TRUNCATE ON fraud_signal_network_config FROM pagos_runtime;
+REVOKE DELETE, TRUNCATE ON fraud_signal_consents, fraud_signal_reports FROM pagos_runtime;
 ```
 
 `audit_log` y `payment_reconciliations` permanecen limitados a `SELECT` e
@@ -132,6 +138,13 @@ propietario de las tablas, por lo
 que PostgreSQL le niega `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY` y
 `ALTER TABLE audit_log DISABLE TRIGGER ...` con SQLSTATE `42501`. Las pruebas de
 integración verifican ambos rechazos y que RLS y los triggers siguen habilitados.
+
+`fraud_signal_network_config` es global y el rol de ejecución solo puede leerla.
+Las tablas de consentimiento y reportes tienen RLS forzada por tenant. La función
+`fraud_signal_threshold` es `SECURITY DEFINER`, tiene `search_path` fijado al
+esquema de la migración y devuelve solamente conteo y fechas cuando hay al menos
+tres tenants reportantes distintos. El rol de ejecución no puede leer reportes
+de otros tenants directamente ni modificar el flag global.
 
 Antes de desplegar, conectado con `pagos_runtime`, comprueba:
 
@@ -192,6 +205,7 @@ Valores fijos que no se configuran por entorno:
 - Webhook: lotes de 50 entregas, 100 tenants por ciclo y lease de 2 minutos.
 - Retención: lotes de 100 mensajes y 100 tenants por ciclo.
 - SMTP: máximo 1 MiB por mensaje y 64 MiB de evidencia en revisión por tenant.
+- Señales de fraude: flag global apagado, umbral de 3 tenants distintos y expiración de 180 días.
 
 Entrega `RAW_MAIL_KEY`, `ADMIN_TOKEN`, API keys y secretos HMAC desde un gestor de
 secretos. No los registres en logs ni los incluyas en tickets. Conserva las
@@ -226,6 +240,39 @@ terminan en `429`; no consume cuota un `401`, un `403` de lifecycle/scope/rol ni
 las rutas con `ADMIN_TOKEN`. Un fallo de la base que impide contar produce `503`.
 Los clientes deben leer `RateLimit-Limit`, `RateLimit-Remaining` y
 `RateLimit-Reset` y aplicar reintento con jitter.
+
+## Red de señales: activación y retiro
+
+La migración 017 crea la red con `enabled=false`, sin sal y términos de borrador
+`2026-11-30`. No la actives en producción hasta registrar la aprobación de
+abogacía exigida en [docs/legal.md](../legal.md).
+
+El propietario de la base debe provisionar una sal criptográfica de 32 bytes desde
+el gestor de secretos y habilitar el flag en una ventana controlada. El siguiente
+SQL es un esquema con un placeholder, no un secreto válido:
+
+```sql
+UPDATE fraud_signal_network_config
+SET hmac_salt = decode('REPLACE_WITH_64_HEX_CHARS_FROM_SECRET_MANAGER', 'hex'),
+    enabled = true,
+    updated_at = now()
+WHERE singleton;
+```
+
+No pegues la sal en logs, tickets ni historial de shell. Para desactivar la red
+inmediatamente:
+
+```sql
+UPDATE fraud_signal_network_config SET enabled=false, updated_at=now()
+WHERE singleton;
+```
+
+Los tenants aceptan términos mediante `PUT /v1/fraud-signals/consent` y los
+retiran mediante `DELETE /v1/fraud-signals/consent`. Al cambiar `terms_version`,
+los consentimientos anteriores dejan de ser válidos. Una rotación de sal invalida
+todos los HMAC existentes: coordina antes retiro, purga y nuevo reporteo. Los
+reportes vencen a los 180 días; disputa y retiro dejan de contribuir al umbral de
+tres tenants y quedan auditados.
 
 ## Onboarding y operación
 

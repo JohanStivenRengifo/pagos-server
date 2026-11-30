@@ -33,6 +33,16 @@ var (
 	ErrRawMailCipherUnavailable    = errors.New("raw-mail cipher is not configured")
 )
 
+var (
+	ErrFraudSignalDisabled             = errors.New("fraud signal network is disabled")
+	ErrFraudSignalConsentRequired      = errors.New("fraud signal consent is required")
+	ErrFraudSignalTermsMismatch        = errors.New("fraud signal terms version does not match")
+	ErrFraudSignalNotFound             = errors.New("fraud signal not found")
+	ErrFraudSignalNotActive            = errors.New("fraud signal is not active")
+	ErrFraudSignalVerificationNotFound = errors.New("verification request not found")
+	ErrFraudSignalReceiptNotFound      = errors.New("receipt hash not found")
+)
+
 const MaxReviewStorageBytes int64 = 64 << 20
 
 type MailSenderPolicy = domain.MailSenderPolicy

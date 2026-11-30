@@ -176,6 +176,15 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.risk_assessments, `+quotedSchema+`.payment_reconciliations TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.fraud_signal_network_config TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.fraud_signal_consents, `+quotedSchema+`.fraud_signal_reports TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.fraud_signal_threshold(uuid, text, bytea, timestamptz) TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.retention_plans TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
@@ -204,10 +213,25 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if err != nil {
 		t.Fatalf("runtime payment intent write: %v", err)
 	}
-	if _, err := repo.CreateVerification(ctx, tenant.ID, domain.VerificationRequest{
+	verification, err := repo.CreateVerification(ctx, tenant.ID, domain.VerificationRequest{
 		PaymentIntentID: intent.ID, AmountCents: intent.ExpectedAmountCents, PayerName: "Juan Garcia", TransferAt: time.Now().UTC(),
-	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6}); err != nil {
+	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6})
+	if err != nil {
 		t.Fatalf("runtime verification and risk assessment write: %v", err)
+	}
+	if _, err := repo.AcceptFraudSignalTerms(ctx, tenant.ID, "2026-11-30"); err != nil {
+		t.Fatalf("runtime fraud signal consent write: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `UPDATE `+quotedSchema+`.fraud_signal_network_config SET enabled=true, hmac_salt=$1 WHERE singleton`, []byte("0123456789abcdef0123456789abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ReportFraudSignal(ctx, tenant.ID, domain.FraudSignalReport{
+		VerificationRequestID: verification.ID, Kind: domain.FraudSignalPhone, Identifier: "+573001234567",
+	}); err != nil {
+		t.Fatalf("runtime fraud signal report write: %v", err)
+	}
+	if summary, err := repo.LookupFraudSignal(ctx, tenant.ID, domain.FraudSignalPhone, "+573001234567", time.Now().UTC()); err != nil || summary != nil {
+		t.Fatalf("runtime threshold function = %+v, %v, want no cross-tenant summary", summary, err)
 	}
 
 	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)
@@ -217,6 +241,8 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	_, err = repo.pool.Exec(ctx, `ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update`)
 	assertRuntimePermissionDenied(t, err)
 	_, err = repo.pool.Exec(ctx, `ALTER TABLE audit_log DISABLE TRIGGER USER`)
+	assertRuntimePermissionDenied(t, err)
+	_, err = repo.pool.Exec(ctx, `UPDATE fraud_signal_network_config SET enabled=false WHERE singleton`)
 	assertRuntimePermissionDenied(t, err)
 
 	var forced bool

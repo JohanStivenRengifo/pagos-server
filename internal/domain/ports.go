@@ -81,6 +81,7 @@ type Repository interface {
 	PaymentRepository
 	InboundRepository
 	VerificationRepository
+	FraudSignalRepository
 	GmailConfirmationRepository
 	IdentityRepository
 	AuditRepository

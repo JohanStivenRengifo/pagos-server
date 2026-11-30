@@ -175,6 +175,12 @@ sugerencia sin cambiar el estado de pago.
 - `POST /v1/verifications`
 - `GET|PUT /v1/risk-policy`
 - `POST /v1/payment-intents/{id}/reconciliations`
+- `GET /v1/fraud-signals/status`
+- `PUT|DELETE /v1/fraud-signals/consent`
+- `POST /v1/fraud-signals`
+- `POST /v1/fraud-signals/lookup`
+- `POST /v1/fraud-signals/{id}/dispute`
+- `DELETE /v1/fraud-signals/{id}`
 - `GET /v1/gmail-confirmation`
 - `GET /v1/accounts`
 - `POST /v1/accounts/{id}/verification-challenge`
@@ -222,6 +228,47 @@ webhook correspondiente y guarda un registro append-only más `audit_log` con
 actor, IP, IDs, monto, estado y motivo. Una segunda asignación sobre el mismo
 intento o transferencia devuelve `409`.
 
+## Red de señales de fraude opt-in
+
+La red nace apagada. Su flag global, la versión de términos y la sal HMAC viven en
+`fraud_signal_network_config`; solo el propietario de la base puede cambiarlos.
+No hay variable de entorno que la active por accidente. La activación en
+producción está bloqueada operativamente hasta completar el TODO de revisión de
+abogacía en [docs/legal.md](docs/legal.md).
+
+Todos los endpoints de señales exigen scope `admin` y rol `OWNER|ADMIN` cuando la
+key está vinculada a un usuario. `GET /v1/fraud-signals/status` devuelve el flag,
+la versión vigente y el consentimiento del tenant. `PUT /v1/fraud-signals/consent`
+acepta esa versión exacta. `DELETE /v1/fraud-signals/consent` retira el
+consentimiento, excluye al tenant y retira sus reportes activos; requiere un
+`reason` de 1 a 500 bytes.
+
+`POST /v1/fraud-signals` reporta un `PHONE`, `WHATSAPP` o `RECEIPT_HASH` asociado
+a un `verification_request_id` del mismo tenant:
+
+```json
+{
+  "verification_request_id": "uuid",
+  "kind": "PHONE",
+  "identifier": "+573001234567"
+}
+```
+
+Teléfono y WhatsApp usan E.164 con prefijo de país. `RECEIPT_HASH` usa el SHA-256
+hexadecimal de un comprobante ya persistido para esa verificación; un hash de
+otro tenant se rechaza. La aplicación guarda solo HMAC-SHA-256 con sal global.
+Nunca acepta nombres como tipo de señal ni comparte teléfonos, WhatsApp, hashes
+de comprobantes sin cifrar, imágenes o evidencia entre tenants.
+
+`POST /v1/fraud-signals/lookup` recibe `kind` e `identifier`. Devuelve
+`{"visible":false}` hasta que existan al menos tres tenants reportantes distintos,
+excluyendo al consultor. Cuando es visible, devuelve `reporting_tenants`,
+`first_reported_at`, `last_reported_at` y `age_seconds`, sin HMAC, veredicto ni
+identidad de reportantes. Los reportes vencen a los 180 días. El reportante puede
+disputarlos o retirarlos con `POST /v1/fraud-signals/{id}/dispute` o
+`DELETE /v1/fraud-signals/{id}` y un motivo obligatorio. Cada cambio queda
+auditado y deja de contar para el umbral.
+
 ## Identidad, scopes y API keys
 
 La API key bootstrap devuelta al crear el tenant tiene scope `admin`. Los scopes
@@ -251,7 +298,7 @@ concede un rol administrativo.
 | Crear intents | `intents:write` | Ninguno |
 | Leer intents, mensajes, Gmail y cuentas | `intents:read` | Ninguno |
 | Gestionar webhooks, eventos y replay | `webhooks:manage` | Ninguno |
-| Desafíos de cuenta, identidad, keys, auditoría, borrado de pagador, política de riesgo y conciliación manual | `admin` | `OWNER` o `ADMIN` si la key tiene usuario |
+| Desafíos de cuenta, identidad, keys, auditoría, borrado de pagador, política de riesgo, conciliación manual y señales de fraude | `admin` | `OWNER` o `ADMIN` si la key tiene usuario |
 | Administración global de tenants y métricas | `ADMIN_TOKEN` | No usa membresías |
 
 La key bootstrap devuelta al crear el tenant tiene scope `admin` y no está
