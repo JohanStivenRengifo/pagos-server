@@ -316,7 +316,7 @@ func (s *Store) PurgeParsedData(ctx context.Context, tenantID string, now time.T
 		for _, id := range ids {
 			tag, err := tx.Exec(ctx, `
 				UPDATE inbound_messages
-				SET payer_name=NULL, account_key=NULL, from_address=NULL,
+				SET payer_name=NULL, account_key=NULL, account_suffix=NULL, from_address=NULL,
 					to_addresses='{}', message_id=NULL, parsed_purged_at=$2
 				WHERE tenant_id=$1 AND id=$3 AND parsed_purged_at IS NULL`, tenantID, now, id)
 			if err != nil {
@@ -393,7 +393,7 @@ func (s *Store) DeletePayerData(ctx context.Context, tenantID, payerID string) (
 		for _, id := range ids {
 			if _, err := tx.Exec(ctx, `
 				UPDATE inbound_messages
-				SET payer_name=NULL, account_key=NULL, from_address=NULL,
+				SET payer_name=NULL, account_key=NULL, account_suffix=NULL, from_address=NULL,
 					to_addresses='{}', message_id=NULL,
 					raw_message=NULL, raw_key_version=NULL, raw_nonce=NULL,
 					raw_quota_bytes=0, raw_purged_at=COALESCE(raw_purged_at, $2),

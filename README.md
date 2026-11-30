@@ -248,7 +248,11 @@ El correo crudo se cifra con AES-256-GCM usando un nonce nuevo de 96 bits por
 mensaje. `raw_message` guarda ciphertext y tag; `raw_key_version` y `raw_nonce`
 permiten descifrar y rotar sin ambigüedad. La versión también se autentica como
 associated data. Al arrancar, cualquier evidencia legacy se cifra antes de abrir
-los listeners.
+los listeners. La migración 013 rechaza escrituras que dejen crudo no nulo sin
+versión o nonce. Durante una actualización rolling, quiesce o actualiza todos los
+writers antes de reanudar tráfico: los writers antiguos fallan cerrados hasta que
+se retiran. El backfill actualiza ciphertext, versión y nonce en una sola sentencia
+y sí es permitido.
 
 El TTL crudo por defecto es 30 días y se ajusta por tenant con
 `raw_retention_seconds`. El job de `cmd/server` rota claves pendientes, purga crudo
@@ -259,8 +263,8 @@ importes, estados, hashes, referencias y auditoría.
 
 Los campos parseados siguen el plan: `FREE` 30 días, `PRO` 90 días y `ENTERPRISE`
 365 días; un plan sin entrada usa 30 días. Después se anonimizan nombre, llave,
-remitente, destinatarios y Message-ID. La fila mínima y el pseudónimo `payer_id`
-se conservan para dedupe, auditoría e idempotencia.
+sufijo de cuenta, remitente, destinatarios y Message-ID. La fila mínima y el
+pseudónimo `payer_id` se conservan para dedupe, auditoría e idempotencia.
 
 Para borrar a un pagador identificado por su llave, usa el `payer_id` devuelto en
 los mensajes:

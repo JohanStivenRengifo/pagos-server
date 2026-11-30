@@ -34,7 +34,13 @@ tenant y no dejar cambios parciales si falla una operación.
    ciphertext y se usa `FOR UPDATE` sin `SKIP LOCKED`: otro proceso no puede
    terminar el arranque dejando una fila legacy bloqueada sin cifrar. La migración
    012 solo permite el estado transitorio legacy; el constructor lo elimina antes
-   de abrir listeners.
+   de abrir listeners. La migración 013 instala una barrera `BEFORE INSERT OR
+    UPDATE`: cualquier escritura que deje `raw_message` no nulo sin versión o nonce
+    falla con SQLSTATE `23514`. Las filas legacy existentes quedan para el backfill
+    porque la barrera solo evalúa escrituras nuevas. En una actualización rolling
+    se deben quiescer o actualizar todos los writers antes de reanudar tráfico:
+    los writers antiguos fallan cerrados hasta que se retiran. El UPDATE atómico
+    del backfill sí establece ciphertext, versión y nonce juntos y es permitido.
 5. El TTL crudo por defecto es 30 días y se configura por tenant con
    `raw_retention_seconds` en `PATCH /v1/admin/tenants/{id}`. El job de retención se
    ejecuta inmediatamente y después cada `RETENTION_POLL_INTERVAL` (1 h por
@@ -49,7 +55,8 @@ tenant y no dejar cambios parciales si falla una operación.
 7. El TTL de campos parseados sale de `retention_plans`: `FREE` 30 días, `PRO` 90
    días y `ENTERPRISE` 365 días. Un plan sin entrada usa 30 días. Al cambiar el
    plan se actualiza `parsed_retention_seconds`. Al vencer, se anonimizan nombre,
-   llave, remitente, destinatarios y Message-ID; se conservan importe, fecha,
+   llave, sufijo de cuenta, remitente, destinatarios y Message-ID; se conservan
+    importe, fecha,
    clasificación, parser, estado, hash y referencias necesarias para auditoría y
    deduplicación.
 8. El pagador identificable se representa con `payer_id =
@@ -57,7 +64,8 @@ tenant y no dejar cambios parciales si falla una operación.
    alcance de tenant, no una clave recuperable. `DELETE /v1/payers/{payer_id}`
    exige scope `admin` y rol `OWNER|ADMIN` (o key bootstrap), borra el crudo y
    anonimiza los mismos campos parseados en una transacción. `payer_id` se
-   conserva como marcador de borrado para idempotencia y auditoría; la respuesta nunca incluye
+   conserva como marcador de borrado para idempotencia y auditoría; la respuesta
+    nunca incluye
    datos personales. Los mensajes sin llave de pagador no tienen un identificador
    estable y se eliminan por TTL o revisión manual.
 9. Toda purga, rotación, backfill y borrado con cambios audita únicamente tenant,

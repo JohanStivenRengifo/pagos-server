@@ -61,6 +61,9 @@ func TestHTTPPayerDeletionWithRealStore(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := adminPool.Exec(ctx, `UPDATE `+pgx.Identifier{schema, "inbound_messages"}.Sanitize()+` SET account_suffix=$1 WHERE tenant_id=$2 AND message_id=$3`, "4321", tenant.ID, "<http-payer@example.com>"); err != nil {
+		t.Fatal(err)
+	}
 	messages, err := repo.ListInboundMessages(ctx, tenant.ID, "", 10, 0)
 	if err != nil || len(messages) != 1 || len(messages[0].PayerID) != 64 {
 		t.Fatalf("inbound messages = %+v, %v", messages, err)
@@ -75,7 +78,7 @@ func TestHTTPPayerDeletionWithRealStore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("deleted message detail status = %d, body=%s", response.Code, response.Body.String())
 	}
-	for _, forbidden := range []string{"raw_message", "payer_name", "account_key", "alice@example.com", "Alice Payer", string(raw)} {
+	for _, forbidden := range []string{"raw_message", "payer_name", "account_key", "account_suffix", "4321", "alice@example.com", "Alice Payer", string(raw)} {
 		if strings.Contains(response.Body.String(), forbidden) {
 			t.Fatalf("deleted message response leaked %q: %s", forbidden, response.Body.String())
 		}

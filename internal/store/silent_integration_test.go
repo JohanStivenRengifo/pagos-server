@@ -451,7 +451,7 @@ func seedSilentInbound(t *testing.T, repo *Store, tenantID, status string, recei
 		_, err := tx.Exec(context.Background(), `
 			INSERT INTO inbound_messages
 				(tenant_id, source, message_id, body_hash, parser_version, status, raw_message, received_at)
-			VALUES ($1, 'bancolombia', $2, $3, $4, $5, convert_to($2, 'UTF8'), $6)`,
+			VALUES ($1, 'bancolombia', $2, $3, $4, $5, NULL, $6)`,
 			tenantID, seed, bodyHash[:], parserVersion, status, receivedAt)
 		return err
 	}); err != nil {

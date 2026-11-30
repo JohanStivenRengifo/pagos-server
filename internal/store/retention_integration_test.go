@@ -38,6 +38,22 @@ func retentionTestKey(seed byte) []byte {
 	return key
 }
 
+func withLegacyRawWriteFixture(t *testing.T, repo *Store, write func() error) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := repo.pool.Exec(ctx, `ALTER TABLE inbound_messages DISABLE TRIGGER inbound_messages_versioned_raw_write`); err != nil {
+		t.Fatalf("disable write barrier for pre-013 fixture: %v", err)
+	}
+	defer func() {
+		if _, err := repo.pool.Exec(ctx, `ALTER TABLE inbound_messages ENABLE TRIGGER inbound_messages_versioned_raw_write`); err != nil {
+			t.Errorf("restore raw-mail write barrier: %v", err)
+		}
+	}()
+	if err := write(); err != nil {
+		t.Fatalf("write pre-013 raw-mail fixture: %v", err)
+	}
+}
+
 func retentionReview(tenantID, messageID, payer, accountKey, raw string) ReviewMessage {
 	return ReviewMessage{
 		TenantID: tenantID, Source: "bancolombia", MessageID: messageID,
@@ -125,9 +141,10 @@ func TestStoreEncryptsLegacyRawMailWhenOpened(t *testing.T) {
 	if err := repo.pool.QueryRow(ctx, `SELECT id::text FROM inbound_messages WHERE tenant_id=$1`, tenant.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.pool.Exec(ctx, `UPDATE inbound_messages SET raw_message=$2, raw_key_version=NULL, raw_nonce=NULL WHERE id=$1`, id, legacy); err != nil {
-		t.Fatal(err)
-	}
+	withLegacyRawWriteFixture(t, repo, func() error {
+		_, err := repo.pool.Exec(ctx, `UPDATE inbound_messages SET raw_message=$2, raw_key_version=NULL, raw_nonce=NULL WHERE id=$1`, id, legacy)
+		return err
+	})
 
 	cipher := retentionTestCipher(t, "v1", map[string][]byte{"v1": retentionTestKey(0x42)})
 	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), cipher)
@@ -156,9 +173,10 @@ func TestStoreEncryptsEmptyLegacyRawMail(t *testing.T) {
 	if err := repo.RecordReview(context.Background(), retentionReview(tenant.ID, "<legacy-empty@example.com>", "Payer", "payerkey", string(legacy))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.pool.Exec(context.Background(), `UPDATE inbound_messages SET raw_message=''::bytea, raw_key_version=NULL, raw_nonce=NULL WHERE tenant_id=$1`, tenant.ID); err != nil {
-		t.Fatal(err)
-	}
+	withLegacyRawWriteFixture(t, repo, func() error {
+		_, err := repo.pool.Exec(context.Background(), `UPDATE inbound_messages SET raw_message=''::bytea, raw_key_version=NULL, raw_nonce=NULL WHERE tenant_id=$1`, tenant.ID)
+		return err
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), testStoreCipher(t))
@@ -184,9 +202,10 @@ func TestStoreOpenWaitsForLegacyRawEncryptionLock(t *testing.T) {
 	if err := repo.pool.QueryRow(ctx, `SELECT id::text FROM inbound_messages WHERE tenant_id=$1`, tenant.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.pool.Exec(ctx, `UPDATE inbound_messages SET raw_message=$2, raw_key_version=NULL, raw_nonce=NULL WHERE id=$1`, id, legacy); err != nil {
-		t.Fatal(err)
-	}
+	withLegacyRawWriteFixture(t, repo, func() error {
+		_, err := repo.pool.Exec(ctx, `UPDATE inbound_messages SET raw_message=$2, raw_key_version=NULL, raw_nonce=NULL WHERE id=$1`, id, legacy)
+		return err
+	})
 	tx, err := repo.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -474,7 +493,7 @@ func TestParsedRetentionFollowsPlanAndPreservesRequiredMetadata(t *testing.T) {
 		t.Fatalf("raw purge = %d, %v", count, err)
 	}
 	detail, found, err := repo.GetInboundMessage(ctx, tenant.ID, id)
-	if err != nil || !found || len(detail.RawMessage) != 0 || detail.PayerName != "Alice Payer" {
+	if err != nil || !found || len(detail.RawMessage) != 0 || detail.PayerName != "Alice Payer" || detail.AccountSuffix != "4321" {
 		t.Fatalf("raw purge removed parsed data too early: %+v, found=%v, error=%v", detail, found, err)
 	}
 	if _, err := repo.pool.Exec(ctx, `UPDATE inbound_messages SET received_at=$2 WHERE id=$1`, id, now.Add(-91*24*time.Hour)); err != nil {
@@ -490,7 +509,7 @@ func TestParsedRetentionFollowsPlanAndPreservesRequiredMetadata(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("purged detail lookup = found %v, error %v", found, err)
 	}
-	if detail.PayerName != "" || detail.AccountKey != "" || detail.FromAddress != "" || len(detail.ToAddresses) != 0 || detail.MessageID != "" {
+	if detail.PayerName != "" || detail.AccountKey != "" || detail.AccountSuffix != "" || detail.FromAddress != "" || len(detail.ToAddresses) != 0 || detail.MessageID != "" {
 		t.Fatalf("parsed purge left payer-identifying fields: %+v", detail)
 	}
 	if detail.PayerID != payerID || detail.AmountCents == nil || *detail.AmountCents != 123456 || detail.Status != "UNMATCHED" || detail.Classification != string(domain.ReceivedTransfer) {
@@ -587,12 +606,16 @@ func TestDeletePayerDataReportsRawBytesWithoutReviewQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages, err := repo.ListInboundMessages(ctx, tenant.ID, "", 10, 0)
-	if err != nil || len(messages) != 1 {
+	if err != nil || len(messages) != 1 || messages[0].AccountSuffix != "4321" {
 		t.Fatalf("messages = %+v, %v", messages, err)
 	}
 	result, err := repo.DeletePayerData(ctx, tenant.ID, messages[0].PayerID)
 	if err != nil || result.DeletedMessages != 1 || result.RawBytes <= 0 {
 		t.Fatalf("DeletePayerData() = %+v, %v, want deleted raw-byte evidence", result, err)
+	}
+	detail, found, err := repo.GetInboundMessage(ctx, tenant.ID, messages[0].ID)
+	if err != nil || !found || detail.AccountSuffix != "" {
+		t.Fatalf("payer deletion left account suffix: %+v, found=%v, error=%v", detail, found, err)
 	}
 }
 

@@ -426,7 +426,7 @@ func seedRLSTenant(t *testing.T, pool *pgxpool.Pool, name string) rlsFixture {
 	}
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO inbound_messages (tenant_id, source, message_id, body_hash, status, raw_message)
-		VALUES ($1, 'bancolombia', $2, sha256(convert_to($2, 'UTF8')), 'UNMATCHED', convert_to($2, 'UTF8')) RETURNING id`,
+		VALUES ($1, 'bancolombia', $2, sha256(convert_to($2, 'UTF8')), 'UNMATCHED', NULL) RETURNING id`,
 		fixture.tenantID, name+"-message").Scan(&fixture.inboundID); err != nil {
 		t.Fatalf("create %s inbound message: %v", name, err)
 	}
