@@ -473,6 +473,12 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant audit privileges: %v", err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON risk_policies TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant risk policy privileges: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant risk and reconciliation privileges: %v", err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, UPDATE ON silent_tenant_metrics TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant silent tenant metrics privileges: %v", err)
 	}

@@ -18,14 +18,15 @@ const inboundMessageColumns = `
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
 	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''), coalesce(payer_id, ''),
 	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), raw_message,
-	coalesce(raw_key_version, ''), raw_nonce, received_at, coalesce(matched_payment_intent_id::text, '')`
+	coalesce(raw_key_version, ''), raw_nonce, received_at, coalesce(matched_payment_intent_id::text, ''),
+	review_suggestion`
 
 const inboundMessageSummaryColumns = `
 	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
 	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''), coalesce(payer_id, ''),
 	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), received_at,
-	coalesce(matched_payment_intent_id::text, '')`
+	coalesce(matched_payment_intent_id::text, ''), review_suggestion`
 
 func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (IngestResult, error) {
 	if input.TenantID == "" || input.Source == "" || input.MessageID == "" || len(input.Raw) == 0 || len(input.Raw) > 1<<20 {
@@ -190,6 +191,16 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		rows.Close()
 
 		if len(intentIDs) != 1 {
+			if len(intentIDs) == 0 {
+				reviewed, err := reviewAmountMismatch(ctx, tx, input.TenantID, inboundID, input.Payment.AmountCents, input.Payment.Date, now)
+				if err != nil {
+					return err
+				}
+				if reviewed {
+					result = IngestResult{Status: "REVIEW"}
+					return nil
+				}
+			}
 			reason := "no pending intent matches amount and date window"
 			if len(intentIDs) > 1 {
 				reason = "multiple pending intents match"
@@ -210,7 +221,7 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE payment_intents
-			SET status=$3, paid_at=$4, matched_message_id=$5
+			SET status=$3, paid_at=$4, matched_message_id=$5, review_required=false, review_reason=''
 			WHERE id=$1 AND tenant_id=$2 AND status='PENDING'`, intentID, input.TenantID, intentStatus, paidAt, inboundID)
 		if err != nil {
 			return err
@@ -250,6 +261,53 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 		return IngestResult{}, err
 	}
 	return result, nil
+}
+
+func reviewAmountMismatch(ctx context.Context, tx pgx.Tx, tenantID, inboundID string, amount int64, transferredAt, now time.Time) (bool, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, expected_amount_cents FROM payment_intents
+		WHERE tenant_id=$1 AND status='PENDING' AND expected_amount_cents <> $2
+		  AND date_trunc('second', created_at) <= $3 AND grace_until >= $3 AND grace_until > $4
+		ORDER BY created_at, id
+		LIMIT 2`, tenantID, amount, transferredAt, now)
+	if err != nil {
+		return false, err
+	}
+	var intents []domain.PaymentIntent
+	for rows.Next() {
+		var intent domain.PaymentIntent
+		if err := rows.Scan(&intent.ID, &intent.ExpectedAmountCents); err != nil {
+			rows.Close()
+			return false, err
+		}
+		intents = append(intents, intent)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	if len(intents) != 1 {
+		return false, nil
+	}
+	intent := intents[0]
+	suggestion := domain.NewAmountReconciliationSuggestion(intent.ID, inboundID, intent.ExpectedAmountCents, amount)
+	reason := suggestion.Message
+	if suggestion.Kind == domain.ReconciliationSuggestionPartial {
+		reason = domain.ReviewReasonPartialPayment
+	} else {
+		reason = domain.ReviewReasonExcessPayment
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE inbound_messages SET status='REVIEW', reason=$2, review_suggestion=$3
+		WHERE id=$1 AND tenant_id=$4`, inboundID, reason, suggestion.Message, tenantID); err != nil {
+		return false, err
+	}
+	_, err = markIntentReviewTx(ctx, tx, tenantID, intent.ID, reason, map[string]any{
+		"inbound_message_id": inboundID,
+		"suggestion":         suggestion,
+	})
+	return true, err
 }
 
 func existingIngestResult(ctx context.Context, tx pgx.Tx, tenantID, source, messageID string, bodyHash [32]byte) (IngestResult, error) {
@@ -521,7 +579,7 @@ func scanInboundMessage(row pgx.Row, includeRaw bool) (InboundMessage, error) {
 	if includeRaw {
 		destinations = append(destinations, &message.RawMessage, &message.RawKeyVersion, &message.RawNonce)
 	}
-	destinations = append(destinations, &message.ReceivedAt, &message.MatchedPaymentIntentID)
+	destinations = append(destinations, &message.ReceivedAt, &message.MatchedPaymentIntentID, &message.ReviewSuggestion)
 	err := row.Scan(destinations...)
 	if err != nil {
 		return InboundMessage{}, err

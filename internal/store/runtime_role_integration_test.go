@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"pagos/internal/domain"
 )
 
 func TestValidateRuntimeRoleRejectsApplicationTableOwnership(t *testing.T) {
@@ -169,6 +170,12 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.risk_policies TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.risk_assessments, `+quotedSchema+`.payment_reconciliations TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.retention_plans TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +188,26 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 		t.Fatalf("NewRuntime() error = %v", err)
 	}
 	defer repo.Close()
-	if _, err := repo.CreateTenant(ctx, NewTenant{
+	tenant, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "split-runtime@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("runtime DML with non-owner role: %v", err)
+	}
+	if _, err := repo.GetRiskPolicy(ctx, tenant.ID); err != nil {
+		t.Fatalf("runtime risk policy read: %v", err)
+	}
+	if _, err := repo.UpdateRiskPolicy(ctx, tenant.ID, domain.DefaultRiskPolicy()); err != nil {
+		t.Fatalf("runtime risk policy write: %v", err)
+	}
+	intent, err := repo.CreatePaymentIntent(ctx, tenant.ID, "runtime-risk-order", 100000, time.Hour)
+	if err != nil {
+		t.Fatalf("runtime payment intent write: %v", err)
+	}
+	if _, err := repo.CreateVerification(ctx, tenant.ID, domain.VerificationRequest{
+		PaymentIntentID: intent.ID, AmountCents: intent.ExpectedAmountCents, PayerName: "Juan Garcia", TransferAt: time.Now().UTC(),
+	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6}); err != nil {
+		t.Fatalf("runtime verification and risk assessment write: %v", err)
 	}
 
 	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)

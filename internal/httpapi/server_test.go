@@ -16,50 +16,59 @@ import (
 )
 
 type fakeStore struct {
-	pingErr                 error
-	tenants                 map[string]store.Tenant
-	created                 store.CreatedTenant
-	createErr               error
-	intents                 map[string]store.PaymentIntent
-	createIntentErr         error
-	lastIntentTenant        string
-	listIntentCalls         int
-	inbound                 map[string]store.InboundMessage
-	gmailCode               string
-	gmailOK                 bool
-	mailPolicies            map[string][]store.MailSenderPolicy
-	accountKeys             map[string]string
-	resolutions             map[string]domain.APIKeyResolution
-	users                   map[string][]domain.User
-	memberships             map[string][]domain.Membership
-	apiKeys                 map[string][]domain.APIKey
-	audit                   map[string][]domain.AuditEntry
-	accounts                map[string][]domain.TenantAccount
-	lifecycleTenant         domain.Tenant
-	lifecycleInput          domain.TenantLifecycleUpdate
-	rotatedAddress          string
-	rotationOverlap         int64
-	challenge               domain.VerificationChallenge
-	challengeTenant         string
-	challengeAccount        string
-	revoked                 map[string]bool
-	metrics                 *observability.MailMetrics
-	webhookEndpoints        map[string][]domain.WebhookEndpoint
-	webhookEvents           map[string][]domain.WebhookEvent
-	replayGeneration        int
-	replayTenant            string
-	deleteResult            domain.PayerDeletionResult
-	deleteErr               error
-	lastDeleteTenant        string
-	lastDeletePayer         string
-	verificationResult      domain.VerificationResult
-	verificationErr         error
-	lastVerificationTenant  string
-	lastVerificationRequest domain.VerificationRequest
-	lastVerificationPolicy  domain.VerificationPolicy
-	rateWindows             map[string]fakeRateWindow
-	rateLimitCalls          int
-	rateLimitErr            error
+	pingErr                      error
+	tenants                      map[string]store.Tenant
+	created                      store.CreatedTenant
+	createErr                    error
+	intents                      map[string]store.PaymentIntent
+	createIntentErr              error
+	lastIntentTenant             string
+	listIntentCalls              int
+	inbound                      map[string]store.InboundMessage
+	gmailCode                    string
+	gmailOK                      bool
+	mailPolicies                 map[string][]store.MailSenderPolicy
+	accountKeys                  map[string]string
+	resolutions                  map[string]domain.APIKeyResolution
+	users                        map[string][]domain.User
+	memberships                  map[string][]domain.Membership
+	apiKeys                      map[string][]domain.APIKey
+	audit                        map[string][]domain.AuditEntry
+	accounts                     map[string][]domain.TenantAccount
+	lifecycleTenant              domain.Tenant
+	lifecycleInput               domain.TenantLifecycleUpdate
+	rotatedAddress               string
+	rotationOverlap              int64
+	challenge                    domain.VerificationChallenge
+	challengeTenant              string
+	challengeAccount             string
+	revoked                      map[string]bool
+	metrics                      *observability.MailMetrics
+	webhookEndpoints             map[string][]domain.WebhookEndpoint
+	webhookEvents                map[string][]domain.WebhookEvent
+	replayGeneration             int
+	replayTenant                 string
+	deleteResult                 domain.PayerDeletionResult
+	deleteErr                    error
+	lastDeleteTenant             string
+	lastDeletePayer              string
+	verificationResult           domain.VerificationResult
+	verificationErr              error
+	lastVerificationTenant       string
+	lastVerificationRequest      domain.VerificationRequest
+	lastVerificationPolicy       domain.VerificationPolicy
+	riskPolicy                   domain.RiskPolicy
+	riskPolicyErr                error
+	lastRiskPolicyTenant         string
+	reconciliationResult         domain.ReconciliationResult
+	reconciliationErr            error
+	lastReconciliationTenant     string
+	lastReconciliationIntentID   string
+	lastReconciliationTransferID string
+	lastReconciliationReason     string
+	rateWindows                  map[string]fakeRateWindow
+	rateLimitCalls               int
+	rateLimitErr                 error
 }
 
 func newFakeStore() *fakeStore {
@@ -89,6 +98,7 @@ func newFakeStore() *fakeStore {
 			"key-webhooks":  {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "56565656-5656-4565-8565-565656565656", Scopes: []domain.Scope{domain.ScopeWebhooksManage}},
 			"key-cashier":   {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "99999999-9999-4999-8999-999999999999", Role: domain.RoleCashier},
 			"key-owner":     {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "ffffffff-ffff-4fff-8fff-ffffffffffff", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "11111111-1111-4111-8111-111111111112", Role: domain.RoleOwner},
+			"key-admin":     {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "abababab-abab-4bab-8bab-abababababab", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "acacacac-acac-4cac-8cac-acacacacacac", Role: domain.RoleAdmin},
 			"key-orphan":    {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "12121212-1212-4212-8212-121212121212", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "13131313-1313-4313-8313-131313131313"},
 			"key-suspended": {Tenant: store.Tenant{Status: domain.TenantSuspended, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "14141414-1414-4414-8414-141414141414", Scopes: []domain.Scope{domain.ScopeAdmin}},
 		},
@@ -193,6 +203,50 @@ func (f *fakeStore) CreateVerification(_ context.Context, tenantID string, reque
 	}
 	if result.Status == "" {
 		result.Status = domain.VerificationVerified
+	}
+	if result.CreatedAt.IsZero() {
+		result.CreatedAt = time.Now().UTC()
+	}
+	return result, nil
+}
+
+func (f *fakeStore) GetRiskPolicy(_ context.Context, tenantID string) (domain.RiskPolicy, error) {
+	f.lastRiskPolicyTenant = tenantID
+	if f.riskPolicyErr != nil {
+		return domain.RiskPolicy{}, f.riskPolicyErr
+	}
+	if !f.riskPolicy.Valid() {
+		return domain.DefaultRiskPolicy(), nil
+	}
+	return f.riskPolicy, nil
+}
+
+func (f *fakeStore) UpdateRiskPolicy(_ context.Context, tenantID string, policy domain.RiskPolicy) (domain.RiskPolicy, error) {
+	f.lastRiskPolicyTenant = tenantID
+	if f.riskPolicyErr != nil {
+		return domain.RiskPolicy{}, f.riskPolicyErr
+	}
+	f.riskPolicy = policy
+	return policy, nil
+}
+
+func (f *fakeStore) ReconcilePaymentIntent(_ context.Context, tenantID, intentID, transferID, reason string) (domain.ReconciliationResult, error) {
+	f.lastReconciliationTenant = tenantID
+	f.lastReconciliationIntentID = intentID
+	f.lastReconciliationTransferID = transferID
+	f.lastReconciliationReason = reason
+	if f.reconciliationErr != nil {
+		return domain.ReconciliationResult{}, f.reconciliationErr
+	}
+	result := f.reconciliationResult
+	if result.ID == "" {
+		result.ID = "77777777-7777-4777-8777-777777777777"
+	}
+	result.PaymentIntentID = intentID
+	result.InboundMessageID = transferID
+	result.Reason = reason
+	if result.Status == "" {
+		result.Status = "MATCHED"
 	}
 	if result.CreatedAt.IsZero() {
 		result.CreatedAt = time.Now().UTC()

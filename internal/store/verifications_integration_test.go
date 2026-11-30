@@ -182,6 +182,9 @@ func TestCreateVerificationReportsMismatchFields(t *testing.T) {
 	if err != nil || got.Status != domain.VerificationMismatch || !reflect.DeepEqual(got.MismatchFields, []domain.VerificationMismatchField{domain.VerificationMismatchAmount}) {
 		t.Fatalf("amount mismatch = %+v, %v", got, err)
 	}
+	if got.Risk == nil || got.Risk.Score != 30 || len(got.Risk.TriggeredRules) != 1 || got.Risk.TriggeredRules[0].RuleID != domain.RiskRuleAmountMismatch {
+		t.Fatalf("amount mismatch risk = %+v", got.Risk)
+	}
 }
 
 func TestCreateVerificationReturnsAlreadyUsedForTransferLinkedToAnotherOrder(t *testing.T) {
@@ -238,6 +241,9 @@ func TestCreateVerificationDetectsExactAndPerceptualReceiptReuseOnlyWithinTenant
 	}, policy)
 	if err != nil || reused.Status != domain.VerificationVerified || !reused.ReviewRequired || reused.Reason != domain.VerificationReasonReceiptReused {
 		t.Fatalf("exact reuse = %+v, %v", reused, err)
+	}
+	if reused.Risk == nil || reused.Risk.Score != 35 || len(reused.Risk.TriggeredRules) != 1 || reused.Risk.TriggeredRules[0].RuleID != domain.RiskRuleReceiptReused {
+		t.Fatalf("exact reuse risk = %+v", reused.Risk)
 	}
 
 	expireVerificationOrder(t, repo, tenantID, intentID)

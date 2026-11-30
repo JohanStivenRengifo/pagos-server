@@ -16,7 +16,7 @@ import (
 
 const paymentIntentColumns = `
 	id, tenant_id, expected_amount_cents, status, created_at, expires_at, grace_until, paid_at,
-	coalesce(matched_message_id::text, '')`
+	coalesce(matched_message_id::text, ''), review_required, review_reason`
 
 func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (PaymentIntent, error) {
 	if len(idempotencyKey) < 1 || len(idempotencyKey) > 128 {
@@ -230,6 +230,8 @@ func paymentIntentDestinations(intent *PaymentIntent) []any {
 		&intent.GraceUntil,
 		&intent.PaidAt,
 		&intent.MatchedMessageID,
+		&intent.ReviewRequired,
+		&intent.ReviewReason,
 	}
 }
 

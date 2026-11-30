@@ -33,6 +33,8 @@ type verificationResponse struct {
 	MismatchFields    []domain.VerificationMismatchField `json:"mismatch_fields"`
 	ReviewRequired    bool                               `json:"review_required"`
 	Reason            string                             `json:"reason,omitempty"`
+	Risk              *domain.RiskAssessment             `json:"risk,omitempty"`
+	Suggestion        *domain.ReconciliationSuggestion   `json:"suggestion,omitempty"`
 	CreatedAt         time.Time                          `json:"created_at"`
 }
 
@@ -106,6 +108,7 @@ func verificationDTO(result domain.VerificationResult) verificationResponse {
 	return verificationResponse{
 		ID: result.ID, PaymentIntentID: result.PaymentIntentID, Status: result.Status,
 		MatchedTransferID: result.MatchedTransferID, MismatchFields: fields,
-		ReviewRequired: result.ReviewRequired, Reason: result.Reason, CreatedAt: result.CreatedAt,
+		ReviewRequired: result.ReviewRequired, Reason: result.Reason, Risk: result.Risk,
+		Suggestion: result.Suggestion, CreatedAt: result.CreatedAt,
 	}
 }

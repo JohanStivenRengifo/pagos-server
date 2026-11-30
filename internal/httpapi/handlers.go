@@ -69,6 +69,8 @@ type paymentIntentResponse struct {
 	GraceUntil          time.Time  `json:"grace_until"`
 	PaidAt              *time.Time `json:"paid_at,omitempty"`
 	MatchedMessageID    string     `json:"matched_message_id,omitempty"`
+	ReviewRequired      bool       `json:"review_required"`
+	ReviewReason        string     `json:"review_reason,omitempty"`
 }
 
 type inboundMessageResponse struct {
@@ -93,6 +95,7 @@ type inboundMessageResponse struct {
 	RawMessage             []byte     `json:"raw_message,omitempty"`
 	ReceivedAt             time.Time  `json:"received_at"`
 	MatchedPaymentIntentID string     `json:"matched_payment_intent_id,omitempty"`
+	ReviewSuggestion       string     `json:"review_suggestion,omitempty"`
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -457,6 +460,8 @@ func paymentIntentDTO(intent domain.PaymentIntent) paymentIntentResponse {
 		GraceUntil:          intent.GraceUntil,
 		PaidAt:              intent.PaidAt,
 		MatchedMessageID:    intent.MatchedMessageID,
+		ReviewRequired:      intent.ReviewRequired,
+		ReviewReason:        intent.ReviewReason,
 	}
 }
 
@@ -483,6 +488,7 @@ func inboundMessageDTO(message domain.InboundMessage) inboundMessageResponse {
 		RawMessage:             message.RawMessage,
 		ReceivedAt:             message.ReceivedAt,
 		MatchedPaymentIntentID: message.MatchedPaymentIntentID,
+		ReviewSuggestion:       message.ReviewSuggestion,
 	}
 }
 

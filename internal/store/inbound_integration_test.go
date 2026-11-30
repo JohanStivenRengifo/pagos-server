@@ -216,14 +216,16 @@ func TestIngestBankMessageDeduplicatesByMessageIDAndBody(t *testing.T) {
 	}
 }
 
-func TestIngestBankMessageLeavesNoMatchOrStaleMailUnmatched(t *testing.T) {
+func TestIngestBankMessageReviewsAmountMismatchAndLeavesStaleMailUnmatched(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		amount int64
-		date   func() time.Time
+		name       string
+		amount     int64
+		date       func() time.Time
+		wantStatus string
+		wantReview bool
 	}{
-		{"no amount match", 99999, func() time.Time { return time.Now() }},
-		{"stale date", 100001, func() time.Time { return time.Now().Add(-2 * time.Hour) }},
+		{"no amount match", 99999, func() time.Time { return time.Now() }, "REVIEW", true},
+		{"stale date", 100001, func() time.Time { return time.Now().Add(-2 * time.Hour) }, "UNMATCHED", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newTestStore(t)
@@ -238,11 +240,11 @@ func TestIngestBankMessageLeavesNoMatchOrStaleMailUnmatched(t *testing.T) {
 			}
 			verifyTestAccount(t, store, tenant.ID)
 			result, err := store.IngestBankMessage(ctx, testBankMessage(tenant.ID, "<bank-1@example.com>", tt.amount, tt.date()))
-			if err != nil || result.Status != "UNMATCHED" || result.PaymentIntentID != "" {
-				t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
+			if err != nil || result.Status != tt.wantStatus || result.PaymentIntentID != "" {
+				t.Fatalf("IngestBankMessage() = %+v, %v, want status %s", result, err, tt.wantStatus)
 			}
 			got, _, err := store.GetPaymentIntent(ctx, tenant.ID, intent.ID)
-			if err != nil || got.Status != "PENDING" {
+			if err != nil || got.Status != "PENDING" || got.ReviewRequired != tt.wantReview {
 				t.Fatalf("intent status = %+v, %v", got, err)
 			}
 		})

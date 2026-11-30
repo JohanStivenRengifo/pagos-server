@@ -113,6 +113,8 @@ GRANT SELECT, INSERT, UPDATE ON
 TO pagos_runtime;
 
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
+GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
+GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO pagos_runtime;
 
 GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
 GRANT SELECT ON retention_plans TO pagos_runtime;
@@ -121,10 +123,12 @@ GRANT SELECT, UPDATE ON silent_tenant_metrics TO pagos_runtime;
 REVOKE ALL ON schema_migrations FROM pagos_runtime;
 REVOKE CREATE ON SCHEMA public FROM pagos_runtime;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM pagos_runtime;
+REVOKE UPDATE, DELETE, TRUNCATE ON payment_reconciliations FROM pagos_runtime;
 ```
 
-`audit_log` permanece limitado a `SELECT` e `INSERT`; sus triggers también
-rechazan mutaciones. El rol de ejecución no es propietario de las tablas, por lo
+`audit_log` y `payment_reconciliations` permanecen limitados a `SELECT` e
+`INSERT`; sus triggers también rechazan mutaciones. El rol de ejecución no es
+propietario de las tablas, por lo
 que PostgreSQL le niega `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY` y
 `ALTER TABLE audit_log DISABLE TRIGGER ...` con SQLSTATE `42501`. Las pruebas de
 integración verifican ambos rechazos y que RLS y los triggers siguen habilitados.

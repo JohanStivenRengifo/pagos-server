@@ -151,6 +151,21 @@ de 64 bits, nunca OCR ni bytes de la imagen. Un hash igual, o distancia Hamming
 menor o igual a 6, en otro intent del mismo tenant marca `review_required` con
 `RECEIPT_REUSED`.
 
+Cada verificación guarda una evaluación de riesgo inmutable con los IDs de las
+reglas disparadas, sus pesos, el puntaje, el umbral y una explicación. Las reglas
+son `AMOUNT_MISMATCH`, `PAYER_MISMATCH`, `REPEATED_NOT_FOUND`,
+`ANOMALOUS_VELOCITY`, `SELF_TRANSFER` y `RECEIPT_REUSED`. Un tenant administra
+pesos y umbrales con `GET|PUT /v1/risk-policy`; el endpoint exige scope `admin`
+y rol `OWNER|ADMIN` cuando la key pertenece a un usuario. Al alcanzar el umbral,
+el intent queda `PENDING` con `review_required=true`; la verificación nunca lo
+marca como pagado.
+
+Una transferencia auténtica parcial o excedente con un único intento pendiente
+compatible en la ventana temporal queda `REVIEW` con `PARTIAL_PAYMENT` o
+`EXCESS_PAYMENT` y una sugerencia que identifica el intento. Si la transferencia
+llegó antes que el intento, `POST /v1/verifications` puede producir la misma
+sugerencia sin cambiar el estado de pago.
+
 ## Endpoints del tenant
 
 - `GET /v1/payment-intents`
@@ -158,6 +173,8 @@ menor o igual a 6, en otro intent del mismo tenant marca `review_required` con
 - `GET /v1/inbound-messages?status=REVIEW&limit=50&offset=0`
 - `GET /v1/inbound-messages/{id}`
 - `POST /v1/verifications`
+- `GET|PUT /v1/risk-policy`
+- `POST /v1/payment-intents/{id}/reconciliations`
 - `GET /v1/gmail-confirmation`
 - `GET /v1/accounts`
 - `POST /v1/accounts/{id}/verification-challenge`
@@ -177,7 +194,33 @@ Administración:
 - `GET /v1/admin/mail-metrics`
 - `GET /v1/admin/silent-tenants`
 
-Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa mientras no haya vencido. No hay endpoint público para aprobar revisiones.
+Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa mientras no haya vencido.
+
+## Conciliación manual
+
+Un administrador del tenant puede asignar una transferencia auténtica `UNMATCHED`
+o `REVIEW` a un intento `PENDING`. Las transferencias `REVIEW` incluyen pagos
+parciales o excedentes con sugerencia. La operación exige scope `admin`, rol `OWNER|ADMIN` para
+keys vinculadas a usuarios y un motivo no vacío; `CASHIER` queda denegado aunque
+su key tenga scope `admin`.
+
+```http
+POST /v1/payment-intents/{id}/reconciliations
+Authorization: Bearer <TENANT_ADMIN_API_KEY>
+Content-Type: application/json
+
+{
+  "inbound_message_id": "uuid",
+  "reason": "Evidencia bancaria revisada por un administrador"
+}
+```
+
+La transferencia debe seguir teniendo evidencia bancaria auténtica, cabeceras
+firmadas requeridas y cuenta verificada. La conciliación marca el intento
+`PAID` o `LATE_MATCHED`, la transferencia `MATCHED` o `LATE_MATCHED`, emite el
+webhook correspondiente y guarda un registro append-only más `audit_log` con
+actor, IP, IDs, monto, estado y motivo. Una segunda asignación sobre el mismo
+intento o transferencia devuelve `409`.
 
 ## Identidad, scopes y API keys
 
@@ -208,7 +251,7 @@ concede un rol administrativo.
 | Crear intents | `intents:write` | Ninguno |
 | Leer intents, mensajes, Gmail y cuentas | `intents:read` | Ninguno |
 | Gestionar webhooks, eventos y replay | `webhooks:manage` | Ninguno |
-| Desafíos de cuenta, identidad, keys, auditoría y borrado de pagador | `admin` | `OWNER` o `ADMIN` si la key tiene usuario |
+| Desafíos de cuenta, identidad, keys, auditoría, borrado de pagador, política de riesgo y conciliación manual | `admin` | `OWNER` o `ADMIN` si la key tiene usuario |
 | Administración global de tenants y métricas | `ADMIN_TOKEN` | No usa membresías |
 
 La key bootstrap devuelta al crear el tenant tiene scope `admin` y no está
@@ -359,7 +402,7 @@ Un correo se confirma automáticamente solo si:
 - El mensaje no es duplicado.
 - La plantilla es `RECEIVED_TRANSFER`; compras, retiros, transferencias salientes y cambios de clave son `IGNORED`.
 
-Si Gmail modifica el cuerpo, el resultado es `DKIM_BODY_MODIFIED` y nunca se confirma automáticamente. Los tenants Outlook/Hotmail reciben `outlook_warning` durante el onboarding. Los duplicados no crean otro evento. Los correos auténticos sin coincidencia quedan `UNMATCHED`; una cuenta o llave no registrada queda `REJECTED_FOREIGN_ACCOUNT`; una cuenta sin verificar queda `ACCOUNT_UNVERIFIED` y nunca confirma un pago. Un fallo temporal de DNS devuelve `451` para permitir reintento, sin crear una revisión permanente.
+Si Gmail modifica el cuerpo, el resultado es `DKIM_BODY_MODIFIED` y nunca se confirma automáticamente. Los tenants Outlook/Hotmail reciben `outlook_warning` durante el onboarding. Los duplicados no crean otro evento. Los correos auténticos sin coincidencia quedan `UNMATCHED`, salvo los pagos parciales o excedentes con un único intento pendiente compatible, que quedan `REVIEW` con sugerencia. Una cuenta o llave no registrada queda `REJECTED_FOREIGN_ACCOUNT`; una cuenta sin verificar queda `ACCOUNT_UNVERIFIED` y nunca confirma un pago. Un fallo temporal de DNS devuelve `451` para permitir reintento, sin crear una revisión permanente.
 
 Un tenant `SUSPENDED` recibe `403` en toda la API de tenant. El SMTP acepta el destinatario conocido, registra el correo como `TENANT_SUSPENDED` y no concilia. Los eventos pendientes de webhook quedan ocultos para el rol de aplicación hasta reactivar el tenant. `DELETED` es terminal y su dirección entrante deja de resolver.
 

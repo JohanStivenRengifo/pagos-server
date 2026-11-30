@@ -59,6 +59,28 @@ func (s *Store) CreateVerification(ctx context.Context, tenantID string, request
 			}
 		}
 
+		riskPolicy, err := loadRiskPolicy(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		risk, err := assessVerificationRisk(ctx, tx, tenantID, intent, request, result, riskPolicy, now)
+		if err != nil {
+			return err
+		}
+		if intent.Status == "PENDING" {
+			suggestion, err := suggestAmountReconciliation(ctx, tx, tenantID, intent, request, policy)
+			if err != nil {
+				return err
+			}
+			if suggestion != nil {
+				result.Suggestion = suggestion
+				result.ReviewRequired = true
+				if result.Reason == "" {
+					result.Reason = string(suggestion.Kind)
+				}
+			}
+		}
+
 		payerHash := sha256.Sum256([]byte(domain.NormalizePayerName(request.PayerName)))
 		mismatchFields := make([]string, len(result.MismatchFields))
 		for i, field := range result.MismatchFields {
@@ -79,6 +101,20 @@ func (s *Store) CreateVerification(ctx context.Context, tenantID string, request
 			return fmt.Errorf("insert verification request: %w", err)
 		}
 		result.CreatedAt = result.CreatedAt.UTC()
+		if err := persistRiskAssessment(ctx, tx, tenantID, result.ID, &risk); err != nil {
+			return err
+		}
+		result.Risk = &risk
+		if risk.ReviewRequired {
+			if _, err := markIntentReviewTx(ctx, tx, tenantID, intent.ID, "RISK_THRESHOLD", map[string]any{
+				"risk_assessment_id": risk.ID,
+				"score":              risk.Score,
+				"threshold":          risk.Threshold,
+				"triggered_rules":    risk.TriggeredRules,
+			}); err != nil {
+				return err
+			}
+		}
 		if request.Receipt != nil {
 			dhash := make([]byte, 8)
 			binary.BigEndian.PutUint64(dhash, request.Receipt.DHash)

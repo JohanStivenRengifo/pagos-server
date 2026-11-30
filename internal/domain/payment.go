@@ -38,6 +38,8 @@ type PaymentIntent struct {
 	GraceUntil          time.Time
 	PaidAt              *time.Time
 	MatchedMessageID    string
+	ReviewRequired      bool
+	ReviewReason        string
 }
 
 type BankMessage struct {
@@ -103,4 +105,5 @@ type InboundMessage struct {
 	RawNonce               []byte
 	ReceivedAt             time.Time
 	MatchedPaymentIntentID string
+	ReviewSuggestion       string
 }

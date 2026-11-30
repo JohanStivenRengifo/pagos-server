@@ -31,6 +31,8 @@ const (
 const (
 	VerificationReasonReceiptReused   = "RECEIPT_REUSED"
 	VerificationReasonMultipleMatches = "MULTIPLE_MATCHES"
+	VerificationReasonPartialPayment  = ReviewReasonPartialPayment
+	VerificationReasonExcessPayment   = ReviewReasonExcessPayment
 )
 
 type ReceiptHashes struct {
@@ -67,6 +69,8 @@ type VerificationResult struct {
 	MismatchFields    []VerificationMismatchField
 	ReviewRequired    bool
 	Reason            string
+	Risk              *RiskAssessment
+	Suggestion        *ReconciliationSuggestion
 	CreatedAt         time.Time
 }
 
