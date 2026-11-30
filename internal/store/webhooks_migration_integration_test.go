@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"pagos/internal/domain"
 )
 
 func TestWebhookFixesMigrationUpgradeUnderRestrictedOwnerRole(t *testing.T) {
@@ -114,45 +115,116 @@ func TestWebhookFixesMigrationUpgradeUnderRestrictedOwnerRole(t *testing.T) {
 	}
 
 	repo := &Store{pool: pool}
-	tenant, err := repo.CreateTenant(ctx, NewTenant{
-		RegisteredEmail: "migration@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
-	})
-	if err != nil {
-		t.Fatal(err)
+	type migrationFixture struct {
+		tenant  CreatedTenant
+		status  domain.TenantStatus
+		eventID string
 	}
-	if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO webhook_endpoints (tenant_id, url, secret, event_types)
-			VALUES ($1, 'https://example.com/webhook', '01234567890123456789012345678901', ARRAY['review_required'])`, tenant.ID); err != nil {
-			return err
+	fixtures := make([]migrationFixture, 0, 3)
+	for _, spec := range []struct {
+		email  string
+		status domain.TenantStatus
+	}{
+		{"migration-active@example.com", domain.TenantActive},
+		{"migration-suspended@example.com", domain.TenantSuspended},
+		{"migration-deleted@example.com", domain.TenantDeleted},
+	} {
+		tenant, err := repo.CreateTenant(ctx, NewTenant{
+			RegisteredEmail: spec.email, AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO outbox_events (tenant_id, type, payload, dedupe_key)
-			VALUES ($1, 'review_required', '{}'::jsonb, 'inbound:migration:review_required')`, tenant.ID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+		if spec.status != domain.TenantActive {
+			if _, err := repo.UpdateTenantLifecycle(ctx, tenant.ID, domain.TenantLifecycleUpdate{Status: &spec.status}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fixture := migrationFixture{tenant: tenant, status: spec.status}
+		dedupeKey := "inbound:" + strings.ToLower(string(spec.status)) + ":review_required"
+		if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO webhook_endpoints (tenant_id, url, secret, event_types)
+				VALUES ($1, $2, '01234567890123456789012345678901', ARRAY['review_required'])`,
+				tenant.ID, "https://example.com/"+strings.ToLower(string(spec.status))); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&fixture.eventID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				INSERT INTO outbox_events (id, tenant_id, type, payload, dedupe_key)
+				VALUES ($1, $2, 'review_required', '{}'::jsonb, $3)`, fixture.eventID, tenant.ID, dedupeKey)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fixtures = append(fixtures, fixture)
 	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("009 -> 010 upgrade under restricted owner: %v", err)
 	}
-	if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+	if err := pool.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid='outbox_events'::regclass`).Scan(&forced); err != nil || !forced {
+		t.Fatalf("outbox FORCE RLS after migration = %t, %v", forced, err)
+	}
+
+	checkSubscription := func(tenantID string) {
+		t.Helper()
+		if err := repo.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+			var eventTypes []string
+			if err := tx.QueryRow(ctx, `SELECT event_types FROM webhook_endpoints WHERE tenant_id=$1`, tenantID).Scan(&eventTypes); err != nil {
+				return err
+			}
+			if len(eventTypes) != 1 || eventTypes[0] != "payment_intent.review_required" {
+				t.Fatalf("tenant %s subscription = %+v", tenantID, eventTypes)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkAdminEvent := func(fixture migrationFixture) {
+		t.Helper()
+		table := pgx.Identifier{schema, "outbox_events"}.Sanitize()
 		var eventType, dedupeKey string
-		if err := tx.QueryRow(ctx, `SELECT type, dedupe_key FROM outbox_events WHERE tenant_id=$1`, tenant.ID).Scan(&eventType, &dedupeKey); err != nil {
-			return err
+		if err := admin.QueryRow(ctx, `SELECT type, dedupe_key FROM `+table+` WHERE id=$1`, fixture.eventID).Scan(&eventType, &dedupeKey); err != nil {
+			t.Fatal(err)
 		}
-		if eventType != "payment_intent.review_required" || dedupeKey != "inbound:migration:payment_intent.review_required" {
-			t.Fatalf("migrated event = %q, %q", eventType, dedupeKey)
+		wantKey := "inbound:" + strings.ToLower(string(fixture.status)) + ":payment_intent.review_required"
+		if eventType != "payment_intent.review_required" || dedupeKey != wantKey {
+			t.Fatalf("%s migrated event = %q, %q; want %q, %q", fixture.status, eventType, dedupeKey, "payment_intent.review_required", wantKey)
 		}
-		var eventTypes []string
-		if err := tx.QueryRow(ctx, `SELECT event_types FROM webhook_endpoints WHERE tenant_id=$1`, tenant.ID).Scan(&eventTypes); err != nil {
-			return err
+	}
+	for _, fixture := range fixtures {
+		checkSubscription(fixture.tenant.ID)
+		checkAdminEvent(fixture)
+		event, found, err := repo.GetWebhookEvent(ctx, fixture.tenant.ID, fixture.eventID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if len(eventTypes) != 1 || eventTypes[0] != "payment_intent.review_required" {
-			t.Fatalf("migrated subscription = %+v", eventTypes)
+		if fixture.status == domain.TenantActive {
+			if !found || event.Type != domain.WebhookEventPaymentIntentReviewRequired {
+				t.Fatalf("active runtime event = %+v, found=%t", event, found)
+			}
+			continue
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		if found {
+			t.Fatalf("%s tenant event remained visible under runtime RLS", fixture.status)
+		}
+	}
+	for _, fixture := range fixtures {
+		if fixture.status != domain.TenantSuspended {
+			continue
+		}
+		active := domain.TenantActive
+		if _, err := repo.UpdateTenantLifecycle(ctx, fixture.tenant.ID, domain.TenantLifecycleUpdate{Status: &active}); err != nil {
+			t.Fatal(err)
+		}
+		checkSubscription(fixture.tenant.ID)
+		checkAdminEvent(fixture)
+		event, found, err := repo.GetWebhookEvent(ctx, fixture.tenant.ID, fixture.eventID)
+		if err != nil || !found || event.Type != domain.WebhookEventPaymentIntentReviewRequired {
+			t.Fatalf("reactivated event = %+v, found=%t, error=%v", event, found, err)
+		}
 	}
 }

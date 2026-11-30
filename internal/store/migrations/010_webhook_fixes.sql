@@ -7,16 +7,21 @@ CREATE INDEX webhook_deliveries_tenant_event_idx
 CREATE INDEX webhook_deliveries_aggregate_dirty_idx
     ON webhook_deliveries (tenant_id, id) WHERE aggregate_dirty;
 
+-- The runtime owner may rewrite legacy events for non-ACTIVE tenants only inside
+-- this migration transaction. FORCE RLS is restored before the transaction commits.
+ALTER TABLE outbox_events NO FORCE ROW LEVEL SECURITY;
+UPDATE outbox_events
+SET type='payment_intent.review_required',
+    dedupe_key=replace(dedupe_key, ':review_required', ':payment_intent.review_required')
+WHERE type='review_required';
+ALTER TABLE outbox_events FORCE ROW LEVEL SECURITY;
+
 DO $$
 DECLARE
     v_tenant_id uuid;
 BEGIN
     FOR v_tenant_id IN SELECT id FROM tenants LOOP
         PERFORM set_config('app.tenant_id', v_tenant_id::text, true);
-        UPDATE outbox_events
-        SET type='payment_intent.review_required',
-            dedupe_key=replace(dedupe_key, ':review_required', ':payment_intent.review_required')
-        WHERE tenant_id=v_tenant_id AND type='review_required';
         UPDATE webhook_endpoints w
         SET event_types=ARRAY(
             SELECT CASE WHEN event_type='review_required' THEN 'payment_intent.review_required' ELSE event_type END
