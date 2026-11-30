@@ -111,7 +111,9 @@ func authenticTransfers(ctx context.Context, tx pgx.Tx, tenantID string, amountC
 		  AND m.classification='RECEIVED_TRANSFER'
 		  AND m.status IN ('UNMATCHED', 'MATCHED', 'LATE_MATCHED')
 		  AND m.dkim_domain IS NOT NULL AND m.dkim_domain <> ''
-		  AND m.signed_headers @> ARRAY['from', 'to', 'date', 'message-id']::text[]
+		  -- Header field names are case-insensitive; go-msgauth preserves wire casing.
+		  AND (SELECT array_agg(lower(header)) FROM unnest(m.signed_headers) AS headers(header))
+		      @> ARRAY['from', 'to', 'date', 'message-id']::text[]
 		  AND m.message_date IS NOT NULL
 		ORDER BY m.message_date DESC, m.id`, tenantID, amountCents)
 	if err != nil {

@@ -77,6 +77,49 @@ func TestCreateVerificationMatchesAuthenticTransferAndPersistsOnlyHashes(t *test
 	}
 }
 
+func TestCreateVerificationAcceptsMixedCaseSignedHeadersFromIngestedEvidence(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	tenant, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "tenant@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyTestAccount(t, repo, tenant.ID)
+	input := testBankMessage(tenant.ID, "<mixed-case-headers@example.com>", 950001, now)
+	input.SignedHeaders = []string{"From", "To", "Date", "Message-ID"}
+	input.Payment.PayerName = "Juan Garcia"
+	result, err := repo.IngestBankMessage(ctx, input)
+	if err != nil || result.Status != "UNMATCHED" {
+		t.Fatalf("IngestBankMessage() = %+v, %v", result, err)
+	}
+
+	var transferID string
+	var storedHeaders []string
+	if err := repo.pool.QueryRow(ctx, `
+		SELECT id::text, signed_headers FROM inbound_messages
+		WHERE tenant_id=$1 AND message_id=$2`, tenant.ID, input.MessageID).Scan(&transferID, &storedHeaders); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(storedHeaders, input.SignedHeaders) {
+		t.Fatalf("stored signed headers = %v, want preserved casing %v", storedHeaders, input.SignedHeaders)
+	}
+
+	intent, err := repo.CreatePaymentIntent(ctx, tenant.ID, "mixed-case-headers", 950000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setVerificationOrderCreatedAt(t, repo, tenant.ID, intent.ID, now)
+	got, err := repo.CreateVerification(ctx, tenant.ID, domain.VerificationRequest{
+		PaymentIntentID: intent.ID, AmountCents: 950001, PayerName: "Juan Garcia", TransferAt: now,
+	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6})
+	if err != nil || got.Status != domain.VerificationVerified || got.MatchedTransferID != transferID {
+		t.Fatalf("mixed-case signed header verification = %+v, %v, want VERIFIED transfer %s", got, err, transferID)
+	}
+}
+
 func TestCreateVerificationReturnsPendingThenNotFoundWithoutAuthenticTransfer(t *testing.T) {
 	repo := newTestStore(t)
 	ctx := context.Background()
