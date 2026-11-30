@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,8 +32,13 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 		return PaymentIntent{}, errors.New("ttl must not be negative")
 	}
 	now := time.Now().UTC()
+	publicToken, publicTokenHash, err := generatePublicPaymentToken()
+	if err != nil {
+		return PaymentIntent{}, err
+	}
+	createdToken := ""
 	var intent PaymentIntent
-	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var tenantTTLSeconds, tenantGraceSeconds int64
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status, intent_ttl_seconds, grace_window_seconds FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status, &tenantTTLSeconds, &tenantGraceSeconds); err != nil {
@@ -71,6 +79,13 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 			).Scan(paymentIntentDestinations(&candidateIntent)...)
 			if err == nil {
 				intent = candidateIntent
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at)
+					VALUES ($1, $2, $3, $4)`,
+					publicTokenHash[:], tenantID, intent.ID, expiresAt); err != nil {
+					return fmt.Errorf("insert public payment token: %w", err)
+				}
+				createdToken = publicToken
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -100,6 +115,7 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 	if err != nil {
 		return PaymentIntent{}, err
 	}
+	intent.PublicToken = createdToken
 	return intent, nil
 }
 
@@ -246,4 +262,43 @@ func normalizePage(limit, offset int) (int, int) {
 		offset = 0
 	}
 	return limit, offset
+}
+
+func generatePublicPaymentToken() (string, [sha256.Size]byte, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", [sha256.Size]byte{}, fmt.Errorf("generate public payment token: %w", err)
+	}
+	token := hex.EncodeToString(raw[:])
+	hash := sha256.Sum256([]byte(token))
+	return token, hash, nil
+}
+
+func (s *Store) GetPublicPayment(ctx context.Context, token string) (domain.PublicPayment, bool, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return domain.PublicPayment{}, false, nil
+	}
+	hash := sha256.Sum256([]byte(token))
+	var pp domain.PublicPayment
+	var intentID, tenantID string
+	var paidAt *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT payment_intent_id, tenant_id, expected_amount_cents, status, created_at,
+		       expires_at, grace_until, paid_at, bank, account_last4, account_key
+		FROM resolve_public_payment($1)`, hash[:]).Scan(
+		&intentID, &tenantID, &pp.Intent.ExpectedAmountCents, &pp.Intent.Status,
+		&pp.Intent.CreatedAt, &pp.Intent.ExpiresAt, &pp.Intent.GraceUntil, &paidAt,
+		&pp.Bank, &pp.AccountLast4, &pp.BankKey,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PublicPayment{}, false, nil
+	}
+	if err != nil {
+		return domain.PublicPayment{}, false, err
+	}
+	pp.Intent.ID = intentID
+	pp.Intent.TenantID = tenantID
+	pp.Intent.PaidAt = paidAt
+	return pp, true, nil
 }

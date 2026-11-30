@@ -57,6 +57,7 @@ type fakeStore struct {
 	lastVerificationTenant       string
 	lastVerificationRequest      domain.VerificationRequest
 	lastVerificationPolicy       domain.VerificationPolicy
+	publicPayments               map[string]domain.PublicPayment
 	riskPolicy                   domain.RiskPolicy
 	riskPolicyErr                error
 	lastRiskPolicyTenant         string
@@ -162,7 +163,18 @@ func (f *fakeStore) CreatePaymentIntent(_ context.Context, tenantID, _ string, _
 	if f.createIntentErr != nil {
 		return store.PaymentIntent{}, f.createIntentErr
 	}
-	return store.PaymentIntent{ID: "intent-new", TenantID: tenantID, ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}, nil
+	token := "public-token-intent-new"
+	intent := store.PaymentIntent{ID: "intent-new", TenantID: tenantID, ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), PublicToken: token}
+	if f.publicPayments == nil {
+		f.publicPayments = make(map[string]domain.PublicPayment)
+	}
+	if f.accounts == nil {
+	} else if accs, ok := f.accounts[tenantID]; ok && len(accs) > 0 {
+		f.publicPayments[token] = domain.PublicPayment{Intent: intent, Bank: accs[0].Bank, AccountLast4: accs[0].Last4, BankKey: accs[0].Key}
+	} else {
+		f.publicPayments[token] = domain.PublicPayment{Intent: intent}
+	}
+	return intent, nil
 }
 
 func (f *fakeStore) GetPaymentIntent(_ context.Context, tenantID, id string) (store.PaymentIntent, bool, error) {
@@ -171,6 +183,27 @@ func (f *fakeStore) GetPaymentIntent(_ context.Context, tenantID, id string) (st
 		return store.PaymentIntent{}, false, nil
 	}
 	return intent, true, nil
+}
+
+func (f *fakeStore) GetPublicPayment(_ context.Context, token string) (domain.PublicPayment, bool, error) {
+	if f.publicPayments == nil {
+		f.publicPayments = make(map[string]domain.PublicPayment)
+	}
+	if pp, ok := f.publicPayments[token]; ok {
+		return pp, true, nil
+	}
+	for _, intent := range f.intents {
+		if intent.PublicToken != "" && intent.PublicToken == token {
+			pp := domain.PublicPayment{Intent: intent}
+			if accs, ok := f.accounts[intent.TenantID]; ok && len(accs) > 0 {
+				pp.Bank = accs[0].Bank
+				pp.AccountLast4 = accs[0].Last4
+				pp.BankKey = accs[0].Key
+			}
+			return pp, true, nil
+		}
+	}
+	return domain.PublicPayment{}, false, nil
 }
 
 func (f *fakeStore) ListPaymentIntents(_ context.Context, tenantID string, _, _ int) ([]store.PaymentIntent, error) {

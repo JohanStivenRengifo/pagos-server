@@ -1,0 +1,34 @@
+{{define "publicPaymentContent"}}
+<section class="card">
+  <h1>Payment instructions</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  <p class="notice" role="status">No envíes pantallazos; el pago se confirma solo.</p>
+  <dl>
+    <div class="field">
+      <dt>Amount (cents)</dt>
+      <dd id="amount">{{.PublicPayment.Intent.ExpectedAmountCents}}</dd>
+    </div>
+    <div class="field">
+      <dt>Bank</dt>
+      <dd id="bank">{{.PublicPayment.Bank}}</dd>
+    </div>
+    <div class="field">
+      <dt>Account key</dt>
+      <dd id="bank-key">{{.PublicPayment.BankKey}}</dd>
+    </div>
+    <div class="field">
+      <dt>Account last 4</dt>
+      <dd id="account-last4">{{.PublicPayment.AccountLast4}}</dd>
+    </div>
+    <div class="field">
+      <dt>Status</dt>
+      <dd id="status">{{.Status}}</dd>
+    </div>
+    <div class="field">
+      <dt>Expires</dt>
+      <dd><time id="expires" datetime="{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.PublicPayment.Intent.ExpiresAt}}</time></dd>
+    </div>
+  </dl>
+  <p><a href="/p/{{.Token}}/events">Live status (SSE)</a></p>
+</section>
+{{end}}

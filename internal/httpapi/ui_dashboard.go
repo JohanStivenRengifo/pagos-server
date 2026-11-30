@@ -456,3 +456,89 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request) {
 	data := pageData{Title: "Audit", Session: &session, CSRFToken: session.CSRFToken, Audit: entries}
 	s.renderPage(w, "Audit", "auditContent", data)
 }
+
+// --- Public payment page ---
+
+func publicPaymentStatus(pp domain.PublicPayment, now time.Time) string {
+	status := "waiting"
+	if pp.Intent.ReviewRequired {
+		status = "verifying"
+	}
+	switch pp.Intent.Status {
+	case "PAID":
+		status = "paid"
+	case "EXPIRED":
+		status = "expired"
+	}
+	if pp.Intent.Status == "PENDING" && !pp.Intent.ExpiresAt.IsZero() && now.After(pp.Intent.ExpiresAt) {
+		status = "expired"
+	}
+	return status
+}
+
+func (s *Server) publicPaymentPage(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	pp, found, err := s.store.GetPublicPayment(r.Context(), token)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	status := publicPaymentStatus(pp, s.now())
+	data := pageData{Title: "Payment", PublicPayment: &pp, Token: token, Status: status}
+	s.renderPage(w, "Payment", "publicPaymentContent", data)
+}
+
+func (s *Server) publicPaymentEvents(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	_, found, err := s.store.GetPublicPayment(r.Context(), token)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	send := func() {
+		current, ok, _ := s.store.GetPublicPayment(r.Context(), token)
+		if !ok {
+			return
+		}
+		status := publicPaymentStatus(current, s.now())
+		payload, _ := json.Marshal(map[string]any{
+			"status":               status,
+			"amount_cents":         current.Intent.ExpectedAmountCents,
+			"expires_at":           current.Intent.ExpiresAt,
+			"bank_key":             current.BankKey,
+		})
+		fmt.Fprintf(w, "event: status\ndata: %s\n\n", payload)
+		flusher.Flush()
+	}
+	send()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
+}

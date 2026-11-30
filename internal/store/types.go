@@ -53,6 +53,7 @@ type CreatedTenant = domain.CreatedTenant
 type TenantLifecycleUpdate = domain.TenantLifecycleUpdate
 type VerificationChallenge = domain.VerificationChallenge
 type PaymentIntent = domain.PaymentIntent
+type PublicPayment = domain.PublicPayment
 type BankMessage = domain.BankMessage
 type ReviewMessage = domain.ReviewMessage
 type IngestResult = domain.IngestResult

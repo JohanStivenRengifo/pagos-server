@@ -31,6 +31,9 @@ type pageData struct {
 	OutlookWarning    bool
 	VerificationResult *domain.VerificationResult
 	CreatedKey        *domain.CreatedAPIKey
+	PublicPayment     *domain.PublicPayment
+	Token             string
+	Status            string
 }
 
 func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {

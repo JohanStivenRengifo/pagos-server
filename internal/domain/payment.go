@@ -40,6 +40,14 @@ type PaymentIntent struct {
 	MatchedMessageID    string
 	ReviewRequired      bool
 	ReviewReason        string
+	PublicToken         string
+}
+
+type PublicPayment struct {
+	Intent       PaymentIntent
+	Bank         string
+	AccountLast4 string
+	BankKey      string
 }
 
 type BankMessage struct {

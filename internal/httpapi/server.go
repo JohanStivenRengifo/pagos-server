@@ -24,6 +24,7 @@ type APIStore interface {
 	CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (domain.VerificationChallenge, error)
 	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (domain.PaymentIntent, error)
 	GetPaymentIntent(ctx context.Context, tenantID, id string) (domain.PaymentIntent, bool, error)
+	GetPublicPayment(ctx context.Context, token string) (domain.PublicPayment, bool, error)
 	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]domain.PaymentIntent, error)
 	GetInboundMessage(ctx context.Context, tenantID, id string) (domain.InboundMessage, bool, error)
 	ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]domain.InboundMessage, error)
@@ -164,6 +165,13 @@ func (s *Server) routes() http.Handler {
 	}
 	for _, p := range []string{"/audit", "/audits", "/dashboard/audit", "/ui/audit"} {
 		mux.HandleFunc("GET "+p, s.auditPage)
+	}
+	// Public payment pages (unauthenticated)
+	for _, base := range []string{"/p", "/pay", "/payment", "/public"} {
+		mux.HandleFunc("GET "+base+"/{token}", s.publicPaymentPage)
+		for _, suffix := range []string{"/events", "/stream", "/sse", "/live"} {
+			mux.HandleFunc("GET "+base+"/{token}"+suffix, s.publicPaymentEvents)
+		}
 	}
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/admin/tenants", s.adminOnly(s.createTenant))

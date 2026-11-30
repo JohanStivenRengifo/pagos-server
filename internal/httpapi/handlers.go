@@ -71,6 +71,11 @@ type paymentIntentResponse struct {
 	MatchedMessageID    string     `json:"matched_message_id,omitempty"`
 	ReviewRequired      bool       `json:"review_required"`
 	ReviewReason        string     `json:"review_reason,omitempty"`
+	PublicToken         string     `json:"public_token,omitempty"`
+	PublicURL           string     `json:"public_url,omitempty"`
+	PaymentURL          string     `json:"payment_url,omitempty"`
+	URL                 string     `json:"url,omitempty"`
+	Token               string     `json:"token,omitempty"`
 }
 
 type inboundMessageResponse struct {
@@ -450,7 +455,7 @@ func validInboundStatus(value string) bool {
 }
 
 func paymentIntentDTO(intent domain.PaymentIntent) paymentIntentResponse {
-	return paymentIntentResponse{
+	dto := paymentIntentResponse{
 		ID:                  intent.ID,
 		TenantID:            intent.TenantID,
 		ExpectedAmountCents: intent.ExpectedAmountCents,
@@ -463,6 +468,14 @@ func paymentIntentDTO(intent domain.PaymentIntent) paymentIntentResponse {
 		ReviewRequired:      intent.ReviewRequired,
 		ReviewReason:        intent.ReviewReason,
 	}
+	if intent.PublicToken != "" {
+		dto.PublicToken = intent.PublicToken
+		dto.PublicURL = "/p/" + intent.PublicToken
+		dto.PaymentURL = "/p/" + intent.PublicToken
+		dto.URL = "/p/" + intent.PublicToken
+		dto.Token = intent.PublicToken
+	}
+	return dto
 }
 
 func inboundMessageDTO(message domain.InboundMessage) inboundMessageResponse {
