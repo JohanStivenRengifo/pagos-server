@@ -57,7 +57,7 @@ espacios. Entrégala desde un gestor de secretos. Para rotar, cambia
 `RAW_MAIL_PREVIOUS_KEYS` como JSON `{"v1":"<base64 de 32 bytes>"}` hasta que el
 job termine. Las claves y el correo plano nunca se registran en logs.
 
-Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente.
+Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente. Los roles de membresía (`OWNER|ADMIN|CASHIER|VIEWER`), los scopes de API key y el `ADMIN_TOKEN` son controles distintos; consulta la matriz y los procedimientos en [el runbook operativo](docs/runbooks/phase-1-operations.md).
 
 ## Ejecutar
 
@@ -163,11 +163,27 @@ Endpoints autenticados con una API key del tenant:
 - `GET|POST /v1/memberships`
 - `GET /v1/audit?limit=50&offset=0`
 
-La administración de identidad y keys exige scope `admin` y rol `OWNER|ADMIN`.
-La key bootstrap legacy se acepta durante el aprovisionamiento inicial. Los
-roles válidos de una membresía son `OWNER|ADMIN|CASHIER|VIEWER`; el email de usuario
-es único dentro del tenant y cada usuario tiene como máximo una membresía por
-tenant.
+La administración de identidad y keys exige scope `admin` y rol `OWNER|ADMIN`
+cuando la key está vinculada a un usuario. Los roles válidos de una membresía son
+`OWNER|ADMIN|CASHIER|VIEWER`; el email de usuario es único dentro del tenant y cada
+usuario tiene como máximo una membresía por tenant.
+
+Roles y scopes se evalúan por separado: un rol no concede scopes y un scope no
+concede un rol administrativo.
+
+| Operación | Scope requerido | Rol adicional |
+|---|---|---|
+| Crear intents | `intents:write` | Ninguno |
+| Leer intents, mensajes, Gmail y cuentas | `intents:read` | Ninguno |
+| Gestionar webhooks, eventos y replay | `webhooks:manage` | Ninguno |
+| Desafíos de cuenta, identidad, keys, auditoría y borrado de pagador | `admin` | `OWNER` o `ADMIN` si la key tiene usuario |
+| Administración global de tenants y métricas | `ADMIN_TOKEN` | No usa membresías |
+
+La key bootstrap devuelta al crear el tenant tiene scope `admin` y no está
+vinculada a un usuario; se admite para completar el aprovisionamiento inicial.
+Para keys de trabajo, crea usuarios y membresías y enlaza la key con
+`created_by_user_id`. La API actual no expone edición de membresías; el runbook
+describe el límite y el procedimiento recomendado.
 
 `POST /v1/api-keys` acepta `name`, `scopes` y, opcionalmente,
 `created_by_user_id` para aprovisionar una key vinculada a un miembro existente.
@@ -328,17 +344,24 @@ El outbox se escribe en la misma transacción que el cambio de negocio. El worke
 ## Pruebas
 
 ```powershell
-go test ./...
+go test -count=1 ./...
 go vet ./...
-go build -o bin/pagos-server ./cmd/server
+govulncheck ./...
+go build ./...
 ```
 
 Para ejecutar las pruebas de integración, apunta `TEST_DATABASE_URL` a una base PostgreSQL vacía y dedicada:
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgres://pagos:test@127.0.0.1:5432/pagos_test?sslmode=disable'
-go test ./...
+go test -count=1 ./...
 ```
+
+`TestHTTPPhaseOneLifecycleWithRealStoreAndSignedA1` recorre onboarding, Gmail,
+transferencia A1 firmada, verificación de cuenta, intent, conciliación y outbox.
+La aceptación de Fase 1 también exige `CGO_ENABLED=1 go test -race -count=1 ./...`
+en `golang:1.26` contra PostgreSQL real; los comandos para Linux y Docker Desktop
+están en [el runbook de verificación](docs/runbooks/phase-1-operations.md#verificación).
 
 ## Pendientes antes de producción
 

@@ -78,13 +78,16 @@ func TestHTTPPayerDeletionWithRealStore(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("deleted message detail status = %d, body=%s", response.Code, response.Body.String())
 	}
-	for _, forbidden := range []string{"raw_message", "payer_name", "account_key", "account_suffix", "4321", "alice@example.com", "Alice Payer", string(raw)} {
-		if strings.Contains(response.Body.String(), forbidden) {
-			t.Fatalf("deleted message response leaked %q: %s", forbidden, response.Body.String())
-		}
+	var deleted inboundMessageResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &deleted); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(response.Body.String(), payerID) {
-		t.Fatalf("deleted message response omitted deletion tombstone: %s", response.Body.String())
+	if deleted.ID != messageID || deleted.PayerID != payerID {
+		t.Fatalf("deleted message identity = %+v", deleted)
+	}
+	if deleted.RawMessage != nil || deleted.MessageID != "" || deleted.PayerName != "" ||
+		deleted.AccountKey != "" || deleted.AccountSuffix != "" || deleted.FromAddress != "" || len(deleted.ToAddresses) != 0 {
+		t.Fatalf("deleted message retained identifiable fields: %+v", deleted)
 	}
 	response = request(t, handler, http.MethodDelete, path, tenant.APIKey, "")
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"deleted_messages":0`) {

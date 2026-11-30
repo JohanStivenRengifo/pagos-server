@@ -19,7 +19,7 @@ import (
 	"pagos/internal/testutil"
 )
 
-func TestHTTPOnboardingLifecycleWithRealStoreAndSignedA1(t *testing.T) {
+func TestHTTPPhaseOneLifecycleWithRealStoreAndSignedA1(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
@@ -112,7 +112,25 @@ func TestHTTPOnboardingLifecycleWithRealStoreAndSignedA1(t *testing.T) {
 		t.Fatalf("account after verification = %+v", accounts)
 	}
 
+	response = request(t, handler, http.MethodPost, "/v1/webhooks", tenant.APIKey,
+		`{"url":"https://example.com/phase1-webhook","secret":"01234567890123456789012345678901","event_types":["payment_intent.matched"]}`)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create webhook status=%d body=%s", response.Code, response.Body.String())
+	}
+	var endpoint struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.ID == "" {
+		t.Fatal("created webhook has no ID")
+	}
+
 	intent := createHTTPIntent(t, handler, tenant.APIKey, "onboarding-order", challenge.AmountCents+10000)
+	if intent.ExpectedAmountCents != challenge.AmountCents+10001 {
+		t.Fatalf("intent amount = %d, want %d", intent.ExpectedAmountCents, challenge.AmountCents+10001)
+	}
 	payment := signedA1Transfer(t, tenant.RegisteredEmail, intent.ExpectedAmountCents, "<onboarding-payment@example.com>")
 	if err := inbound.NewService(repo, payment.LookupTXT).Ingest(ctx, tenant.ID, payment.Raw); err != nil {
 		t.Fatalf("payment ingest: %v", err)
@@ -128,6 +146,53 @@ func TestHTTPOnboardingLifecycleWithRealStoreAndSignedA1(t *testing.T) {
 	if paid.Status != "PAID" {
 		messages, _ := repo.ListInboundMessages(ctx, tenant.ID, "", 10, 0)
 		t.Fatalf("paid intent = %+v; inbound = %+v", paid, messages)
+	}
+	messages, err = repo.ListInboundMessages(ctx, tenant.ID, "MATCHED", 10, 0)
+	if err != nil || len(messages) != 1 || messages[0].MatchedPaymentIntentID != intent.ID {
+		t.Fatalf("matched messages = %+v, %v", messages, err)
+	}
+
+	events, err := repo.ListWebhookEvents(ctx, tenant.ID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event domain.WebhookEvent
+	matchedEvents := 0
+	for _, candidate := range events {
+		if candidate.Type == domain.WebhookEventMatched {
+			event = candidate
+			matchedEvents++
+		}
+	}
+	if matchedEvents != 1 {
+		t.Fatalf("matched outbox event count = %d, events = %+v", matchedEvents, events)
+	}
+	if event.TenantID != tenant.ID || event.EventID == "" || event.Status != domain.WebhookEventPending ||
+		event.OccurredAt.IsZero() || event.Attempts != 0 || event.LastAttemptAt != nil || event.LastError != "" {
+		t.Fatalf("matched outbox event = %+v", event)
+	}
+	var payload struct {
+		PaymentIntentID string    `json:"payment_intent_id"`
+		AmountCents     int64     `json:"amount_cents"`
+		PaidAt          time.Time `json:"paid_at"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.PaymentIntentID != intent.ID || payload.AmountCents != intent.ExpectedAmountCents || payload.PaidAt.IsZero() {
+		t.Fatalf("matched outbox payload = %+v", payload)
+	}
+	response = request(t, handler, http.MethodGet, "/v1/webhook-events?status=PENDING", tenant.APIKey, "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), event.EventID) {
+		t.Fatalf("list outbox events status=%d body=%s", response.Code, response.Body.String())
+	}
+	claims, err := repo.ClaimWebhookDeliveries(ctx, tenant.ID, time.Now(), time.Minute, 10)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("outbox delivery claims = %+v, %v", claims, err)
+	}
+	if claims[0].EventID != event.EventID || claims[0].EndpointID != endpoint.ID || claims[0].Type != domain.WebhookEventMatched ||
+		claims[0].Generation != 1 || claims[0].Attempts != 0 {
+		t.Fatalf("matched outbox delivery = %+v", claims[0])
 	}
 
 	suspendedIntent := createHTTPIntent(t, handler, tenant.APIKey, "onboarding-suspended-order", 200000)

@@ -1,0 +1,223 @@
+# Runbook operativo — Fase 1 multi-tenant
+
+Este runbook acompaña la configuración de `README.md`. Describe identidad,
+permisos, valores operativos y verificaciones de la rama `phase-1-multi-tenant`.
+No sustituye los procedimientos de despliegue, respaldo ni respuesta a incidentes
+de la organización.
+
+## Identidad y permisos
+
+Hay tres controles independientes:
+
+- `ADMIN_TOKEN` administra tenants y métricas globales; no es una API key de
+  tenant y no pertenece a una membresía.
+- El rol PostgreSQL determina qué puede hacer el proceso con la base de datos.
+- Una API key de tenant tiene scopes y, opcionalmente, un usuario con membresía.
+  El rol de la membresía no amplía los scopes.
+
+### Matriz de API
+
+| Operación | Scope | Rol de membresía |
+|---|---|---|
+| Crear intents | `intents:write` | Sin requisito adicional |
+| Leer intents, mensajes, confirmación Gmail y cuentas | `intents:read` | Sin requisito adicional |
+| Gestionar webhooks, eventos y replay | `webhooks:manage` | Sin requisito adicional |
+| Crear desafío de cuenta | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
+| Gestionar usuarios, membresías, API keys y auditoría | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
+| Borrar datos de pagador | `admin` | `OWNER`/`ADMIN` si la key está vinculada |
+| Rutas `/v1/admin/*` | `ADMIN_TOKEN` | No aplica |
+
+`admin` implica los demás scopes. Una key sin usuario conserva el rol vacío y se
+admite para aprovisionamiento bootstrap, pero no debe ser la credencial permanente
+de una persona. Para una key de trabajo:
+
+1. Crea el usuario con `POST /v1/users`.
+2. Crea su membresía con `POST /v1/memberships`.
+3. Crea la key con `POST /v1/api-keys` y `created_by_user_id`.
+4. Entrega el secreto una sola vez por un canal seguro y revoca la key bootstrap
+   cuando exista una key administrativa vinculada y probada.
+
+La API actual crea y lista membresías, pero no las edita ni elimina. Los cambios
+de rol requieren un procedimiento administrativo controlado y auditable; no
+modifiques `memberships` directamente sin definir ese procedimiento. El email es
+único dentro del tenant y cada usuario tiene una sola membresía por tenant.
+
+La rotación de API keys mantiene la anterior válida hasta que se revoca. La
+revocación surte efecto en la siguiente autenticación. Los listados y la auditoría
+nunca devuelven secretos ni hashes de keys.
+
+## Rol PostgreSQL y migraciones
+
+El proceso debe usar un rol `NOSUPERUSER NOBYPASSRLS`. RLS está forzado incluso
+cuando ese rol es propietario de las tablas. Antes de desplegar, conectado con el
+rol de ejecución, comprueba:
+
+```sql
+SELECT current_user, rolsuper, rolbypassrls
+FROM pg_roles
+WHERE rolname = current_user;
+```
+
+La configuración más simple es usar el mismo rol no privilegiado como propietario
+del esquema y para ejecutar la aplicación. Si separas migrador y ejecución:
+
+- Aplica todas las migraciones con el migrador antes de iniciar la aplicación.
+- Concede al rol de ejecución los privilegios DML de las tablas existentes y
+  `SELECT` en `schema_migrations` y `retention_plans`.
+- Concede `SELECT`, `INSERT` y `UPDATE` en `tenant_api_rate_windows`; la cuota usa
+  esas tres operaciones.
+- Mantén `audit_log` limitado a `SELECT` e `INSERT`. No concedas `UPDATE`,
+  `DELETE` o `TRUNCATE`; sus triggers también rechazan esas operaciones.
+- No concedas `BYPASSRLS`, superusuario ni acceso público a PostgreSQL.
+
+Las migraciones se aplican al iniciar y llevan checksum. Nunca edites una
+migración ya aplicada: agrega una nueva. Haz respaldo y prueba la actualización en
+un entorno dedicado. Al pasar de Phase 0, la migración 013 instala una barrera que
+hace fallar las escrituras crudas sin metadatos de cifrado; detén o actualiza
+todos los writers antiguos antes de reanudar tráfico.
+
+## Configuración de proceso
+
+`.env.example` contiene la lista completa. La aplicación no carga `.env`
+automáticamente; exporta las variables en el supervisor o servicio systemd.
+
+| Variable | Valor por defecto | Restricción / efecto |
+|---|---:|---|
+| `DATABASE_URL` | Obligatoria | PostgreSQL privado; rol sin superusuario ni `BYPASSRLS` |
+| `ADMIN_TOKEN` | Obligatorio | Al menos 32 bytes; secreto administrativo global |
+| `HTTP_ADDR` | `:8080` | Escucha HTTP; terminar TLS en un proxy inverso |
+| `SMTP_ADDR` | `:25` | Puerto entrante sin relay |
+| `SMTP_DOMAIN` | `in.tudominio.co` | Dominio del servidor SMTP |
+| `VERIFICATION_MIN_CENTS` | `100` | Rango inclusivo, positivo, en centavos |
+| `VERIFICATION_MAX_CENTS` | `9999` | Debe ser mayor o igual al mínimo |
+| `WEBHOOK_MAX_ATTEMPTS` | `5` | Entre 1 y 100 |
+| `WEBHOOK_RETRY_BASE` | `1s` | Positivo |
+| `WEBHOOK_RETRY_MAX` | `1m` | Mayor o igual al backoff base |
+| `WEBHOOK_POLL_INTERVAL` | `1s` | Positivo |
+| `WEBHOOK_REQUEST_TIMEOUT` | `10s` | Positivo |
+| `SILENT_TENANT_HOURS` | `24` | Entre 1 y 8760 horas |
+| `SILENT_TENANT_PARSE_FAILURE_PERCENT` | `20` | Mayor que 0 y como máximo 100; el incidente exige superarlo |
+| `SILENT_TENANT_POLL_INTERVAL` | `5m` | Positivo |
+| `RAW_MAIL_KEY` | Obligatoria | Exactamente 32 bytes, sin recortar espacios |
+| `RAW_MAIL_KEY_VERSION` | `v1` | 1–64 letras, dígitos, guiones o guiones bajos |
+| `RAW_MAIL_PREVIOUS_KEYS` | `{}` | JSON versión → clave anterior en base64 de 32 bytes |
+| `RETENTION_POLL_INTERVAL` | `1h` | Positivo |
+
+Valores fijos que no se configuran por entorno:
+
+- Desafío de verificación de cuenta: 15 minutos; un desafío activo por cuenta.
+- Detector de silencio: mínimo 20 intentos de parseo en la ventana.
+- Webhook: lotes de 50 entregas, 100 tenants por ciclo y lease de 2 minutos.
+- Retención: lotes de 100 mensajes y 100 tenants por ciclo.
+- SMTP: máximo 1 MiB por mensaje y 64 MiB de evidencia en revisión por tenant.
+
+Entrega `RAW_MAIL_KEY`, `ADMIN_TOKEN`, API keys y secretos HMAC desde un gestor de
+secretos. No los registres en logs ni los incluyas en tickets. Conserva las
+versiones anteriores de cifrado hasta que todo el ciphertext pendiente se haya
+rotado; los backups deben aplicar la misma retención que la base activa.
+
+## Configuración por tenant
+
+`POST /v1/admin/tenants` acepta estos valores iniciales:
+
+| Campo | Default | Rango / significado |
+|---|---:|---|
+| `intent_ttl_seconds` | `1800` | 1 segundo a 7 días; `0` usa el default |
+| `grace_window_seconds` | `3600` | 0 a 30 días; `0` desactiva la gracia |
+| `email_provider` | `GMAIL` | `GMAIL`, `OUTLOOK` o `OTHER` |
+| `account_suffix` | Obligatorio | Últimos cuatro dígitos; no sustituyen la llave |
+| `account_key` | Obligatorio | Llave Bancolombia normalizada |
+
+Al crear el tenant se usan `plan=FREE`, `api_rate_limit=60`,
+`api_rate_window_seconds=60` y `raw_retention_seconds=2592000`. El plan determina
+la retención parseada: 30/90/365 días para `FREE`/`PRO`/`ENTERPRISE`. La cuota API
+admite de 1 a 1.000.000 solicitudes por ventana de 1 a 86400 segundos; la retención
+cruda admite de 1 segundo a 10 años.
+
+`PATCH /v1/admin/tenants/{id}` cambia estado, plan, cuota API y retención cruda.
+La rotación de dirección entrante acepta un overlap de 0 a 86400 segundos; sin
+overlap, la dirección anterior deja de resolver inmediatamente.
+
+La cuota API usa ventanas fijas persistidas en PostgreSQL y compartidas entre
+instancias. Cuenta toda solicitud autenticada y autorizada, incluidas las que
+terminan en `429`; no consume cuota un `401`, un `403` de lifecycle/scope/rol ni
+las rutas con `ADMIN_TOKEN`. Un fallo de la base que impide contar produce `503`.
+Los clientes deben leer `RateLimit-Limit`, `RateLimit-Remaining` y
+`RateLimit-Reset` y aplicar reintento con jitter.
+
+## Onboarding y operación
+
+1. Crea el tenant y guarda la dirección entrante y la API key bootstrap; ambas se
+   muestran una sola vez.
+2. Configura Gmail, recibe el `Gmail Forwarding Confirmation` y obtén el código en
+   `GET /v1/gmail-confirmation`. El código caduca a los 15 minutos.
+3. Crea el filtro bancario y solicita un desafío en
+   `POST /v1/accounts/{id}/verification-challenge`.
+4. Recibe una transferencia A1 auténtica por el monto exacto. La cuenta pasa a
+   `verified` sin confirmar intents; una cuenta sin verificar nunca concilia.
+5. Crea el intent y entrega su monto exacto al pagador. La conciliación y el
+   evento `payment_intent.matched` se escriben en la misma transacción.
+
+Estados del tenant:
+
+- `ACTIVE`: API, SMTP y worker de webhooks operativos.
+- `SUSPENDED`: API devuelve `403`; SMTP registra `TENANT_SUSPENDED`; los eventos
+  pendientes quedan ocultos y el worker no los reclama hasta reactivar.
+- `DELETED`: terminal; la dirección entrante deja de resolver.
+
+Supervisión y respuesta:
+
+- Revisa `GET /v1/admin/mail-metrics` para autenticación/parseo y dominios DKIM.
+- Revisa `GET /v1/admin/silent-tenants` para incidentes y contadores persistidos.
+- Revisa `GET /v1/webhook-events?status=DEAD_LETTER` con una key
+  `webhooks:manage`; usa replay solo después de corregir el receptor.
+- Ante `429`, revisa la cuota del tenant. Ante `503`, revisa PostgreSQL y los
+  privilegios de `tenant_api_rate_windows` antes de aumentar límites.
+- El sender de webhooks bloquea loopback, redes privadas, CGNAT, metadatos de
+  nube y redirects. No existe excepción de producción para alcanzar un receptor
+  interno; publica el receptor en una dirección permitida.
+
+El job de retención procesa un lote por tenant en cada ciclo. Un backlog grande
+necesita varios ciclos; ajusta el intervalo y vigila la edad del crudo pendiente.
+La purga conserva importes, estados, hashes, referencias, pseudónimos y auditoría.
+
+## Verificación
+
+Requisitos: Go 1.26+, PostgreSQL 14+ y una base de pruebas vacía y dedicada. Las
+pruebas crean y eliminan esquemas; nunca las apuntes a producción. `govulncheck`
+debe estar instalado en el `PATH`.
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgres://pagos:pagos_test_only@127.0.0.1:55432/pagos_test?sslmode=disable'
+go test -count=1 ./...
+go vet ./...
+govulncheck ./...
+go build ./...
+```
+
+La credencial anterior es exclusiva del entorno de pruebas local. Para la carrera
+con detector de razas y cgo, ejecuta Go 1.26 dentro del contenedor. PostgreSQL
+debe aceptar conexiones desde el contenedor.
+
+Linux con red del host:
+
+```sh
+docker run --rm --network host \
+  -e TEST_DATABASE_URL='postgres://pagos:pagos_test_only@127.0.0.1:55432/pagos_test?sslmode=disable' \
+  -v "${PWD}:/src" -w /src golang:1.26 \
+  sh -c 'CGO_ENABLED=1 go test -race -count=1 ./...'
+```
+
+Docker Desktop:
+
+```powershell
+docker run --rm `
+  -e TEST_DATABASE_URL='postgres://pagos:pagos_test_only@host.docker.internal:55432/pagos_test?sslmode=disable' `
+  -v "${PWD}:/src" -w /src golang:1.26 `
+  sh -c 'CGO_ENABLED=1 go test -race -count=1 ./...'
+```
+
+La prueba de aceptación principal es
+`TestHTTPPhaseOneLifecycleWithRealStoreAndSignedA1`: cubre tenant y cuenta,
+confirmación Gmail, transferencia A1 firmada, cuenta verificada, intent,
+conciliación, evento outbox y entrega reclamable por el endpoint webhook.
