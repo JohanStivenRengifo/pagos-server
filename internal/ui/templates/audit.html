@@ -1,0 +1,18 @@
+{{define "auditContent"}}
+<section class="card">
+  <h1>Audit log</h1>
+  <table>
+    <thead><tr><th>Action</th><th>Target</th><th>Actor</th><th>When</th></tr></thead>
+    <tbody>
+    {{range .Audit}}
+      <tr>
+        <td>{{.Action}}</td>
+        <td>{{.TargetType}} {{.TargetID}}</td>
+        <td>{{.ActorType}} {{.ActorUserID}}</td>
+        <td>{{.CreatedAt}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

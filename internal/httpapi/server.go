@@ -131,6 +131,40 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", s.homePage)
 	mux.HandleFunc("GET /dashboard", s.homePage)
 	mux.HandleFunc("GET /home", s.homePage)
+	// UI dashboard pages and actions (aliases for compatibility)
+	for _, p := range []string{"/intents", "/dashboard/intents", "/ui/intents", "/panel/intents"} {
+		mux.HandleFunc("GET "+p, s.intentsPage)
+		mux.HandleFunc("POST "+p, s.intentsAction)
+	}
+	for _, p := range []string{"/intents/events", "/intents/stream", "/intents/sse", "/events/intents", "/sse/intents", "/stream/intents", "/live/intents", "/dashboard/intents/events", "/dashboard/intents/stream", "/events", "/sse", "/stream", "/live"} {
+		mux.HandleFunc("GET "+p, s.intentsEvents)
+	}
+	for _, p := range []string{"/review", "/reviews", "/unmatched", "/dashboard/review", "/ui/review"} {
+		mux.HandleFunc("GET "+p, s.reviewPage)
+		mux.HandleFunc("POST "+p, s.reviewAction)
+	}
+	for _, p := range []string{"/review/reconcile", "/reconcile", "/reviews/reconcile"} {
+		mux.HandleFunc("POST "+p, s.reviewAction)
+	}
+	for _, p := range []string{"/verifier", "/verify", "/verification", "/receipts", "/dashboard/verifier", "/ui/verifier"} {
+		mux.HandleFunc("GET "+p, s.verifierPage)
+		mux.HandleFunc("POST "+p, s.verifierAction)
+	}
+	for _, p := range []string{"/onboarding", "/setup", "/dashboard/onboarding", "/ui/onboarding"} {
+		mux.HandleFunc("GET "+p, s.onboardingPage)
+		mux.HandleFunc("POST "+p, s.onboardingAction)
+	}
+	for _, p := range []string{"/keys", "/api-keys", "/apikeys", "/dashboard/keys", "/ui/keys"} {
+		mux.HandleFunc("GET "+p, s.keysPage)
+		mux.HandleFunc("POST "+p, s.keysAction)
+	}
+	for _, p := range []string{"/webhooks", "/dashboard/webhooks", "/ui/webhooks"} {
+		mux.HandleFunc("GET "+p, s.webhooksPage)
+		mux.HandleFunc("POST "+p, s.webhooksAction)
+	}
+	for _, p := range []string{"/audit", "/audits", "/dashboard/audit", "/ui/audit"} {
+		mux.HandleFunc("GET "+p, s.auditPage)
+	}
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/admin/tenants", s.adminOnly(s.createTenant))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", s.adminOnly(s.updateMailPolicy))

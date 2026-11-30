@@ -1,0 +1,47 @@
+{{define "keysContent"}}
+<section class="card">
+  <h1>API keys</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  {{if .CreatedKey}}<p role="status">New key secret: {{.CreatedKey.Secret}}</p>{{end}}
+  <form method="post" action="/keys">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="action" value="create">
+    <div class="field">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" required>
+    </div>
+    <button type="submit">Create key</button>
+  </form>
+  <table>
+    <thead><tr><th>ID</th><th>Name</th><th>Prefix</th><th>Revoked</th><th>Actions</th></tr></thead>
+    <tbody>
+    {{range .APIKeys}}
+      <tr>
+        <td>{{.ID}}</td>
+        <td>{{.Name}}</td>
+        <td>{{.Prefix}}</td>
+        <td>{{if .RevokedAt}}yes{{else}}no{{end}}</td>
+        <td>
+          <form method="post" action="/keys" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="revoke">
+            <input type="hidden" name="key_id" value="{{.ID}}">
+            <button type="submit">Revoke</button>
+          </form>
+          <form method="post" action="/keys" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="rotate">
+            <input type="hidden" name="key_id" value="{{.ID}}">
+            <button type="submit">Rotate</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

@@ -13,11 +13,24 @@ import (
 )
 
 type pageData struct {
-	Title     string
-	Error     string
-	CSRFToken string
-	Session   *ui.Session
-	Content   template.HTML
+	Title             string
+	Error             string
+	Success           string
+	CSRFToken         string
+	Session           *ui.Session
+	Content           template.HTML
+	Intents           []domain.PaymentIntent
+	Inbound           []domain.InboundMessage
+	Accounts          []domain.TenantAccount
+	APIKeys           []domain.APIKey
+	Webhooks          []domain.WebhookEndpoint
+	WebhookEvents     []domain.WebhookEvent
+	Audit             []domain.AuditEntry
+	GmailCode         string
+	GmailFound        bool
+	OutlookWarning    bool
+	VerificationResult *domain.VerificationResult
+	CreatedKey        *domain.CreatedAPIKey
 }
 
 func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {

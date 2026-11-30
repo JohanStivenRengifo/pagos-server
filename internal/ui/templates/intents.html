@@ -1,0 +1,38 @@
+{{define "intentsContent"}}
+<section class="card">
+  <h1>Payment intents</h1>
+  <p><a href="/intents/events">Live updates (SSE)</a></p>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <form method="post" action="/intents">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="field">
+      <label for="base_amount_cents">Base amount (cents)</label>
+      <input id="base_amount_cents" name="base_amount_cents" type="number" required>
+    </div>
+    <div class="field">
+      <label for="expires_in_seconds">Expires (seconds)</label>
+      <input id="expires_in_seconds" name="expires_in_seconds" type="number" value="3600">
+    </div>
+    <div class="field">
+      <label for="idempotency_key">Idempotency key</label>
+      <input id="idempotency_key" name="idempotency_key" type="text" required>
+    </div>
+    <button type="submit">Create intent</button>
+  </form>
+  <table>
+    <thead><tr><th>ID</th><th>Amount</th><th>Status</th><th>Expires</th></tr></thead>
+    <tbody>
+    {{range .Intents}}
+      <tr>
+        <td>{{.ID}}</td>
+        <td>{{.ExpectedAmountCents}}</td>
+        <td>{{.Status}}</td>
+        <td>{{.ExpiresAt}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

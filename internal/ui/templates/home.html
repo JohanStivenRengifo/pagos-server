@@ -3,5 +3,16 @@
   <h1>Dashboard</h1>
   <p>Signed in as {{.Session.Role}}.</p>
   <p>Tenant: {{.Session.TenantID}}</p>
+  <nav aria-label="Dashboard">
+    <ul>
+      <li><a href="/intents">Intents</a></li>
+      <li><a href="/review">Review</a></li>
+      <li><a href="/verifier">Verifier</a></li>
+      <li><a href="/onboarding">Onboarding</a></li>
+      <li><a href="/keys">API keys</a></li>
+      <li><a href="/webhooks">Webhooks</a></li>
+      <li><a href="/audit">Audit</a></li>
+    </ul>
+  </nav>
 </section>
 {{end}}

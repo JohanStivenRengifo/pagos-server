@@ -1,0 +1,29 @@
+{{define "verifierContent"}}
+<section class="card">
+  <h1>Receipt verifier</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  {{if .VerificationResult}}<p role="status">Verification: {{.VerificationResult.Status}} {{.VerificationResult.Reason}}</p>{{end}}
+  <form method="post" action="/verifier">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="field">
+      <label for="payment_intent_id">Payment intent ID</label>
+      <input id="payment_intent_id" name="payment_intent_id" type="text" required>
+    </div>
+    <div class="field">
+      <label for="amount_cents">Amount (cents)</label>
+      <input id="amount_cents" name="amount_cents" type="number" required>
+    </div>
+    <div class="field">
+      <label for="payer_name">Payer name</label>
+      <input id="payer_name" name="payer_name" type="text" required>
+    </div>
+    <div class="field">
+      <label for="transfer_at">Transfer time</label>
+      <input id="transfer_at" name="transfer_at" type="text" required>
+    </div>
+    <button type="submit">Verify receipt</button>
+  </form>
+</section>
+{{end}}

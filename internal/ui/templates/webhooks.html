@@ -1,0 +1,36 @@
+{{define "webhooksContent"}}
+<section class="card">
+  <h1>Webhooks</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <form method="post" action="/webhooks">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="field">
+      <label for="url">URL</label>
+      <input id="url" name="url" type="url" required>
+    </div>
+    <div class="field">
+      <label for="secret">Secret</label>
+      <input id="secret" name="secret" type="text" required>
+    </div>
+    <div class="field">
+      <label for="event_types">Event types (comma)</label>
+      <input id="event_types" name="event_types" type="text" value="payment_intent.matched">
+    </div>
+    <button type="submit">Create endpoint</button>
+  </form>
+  <h2>Endpoints</h2>
+  <ul>
+  {{range .Webhooks}}
+    <li>{{.ID}} {{.URL}} {{.Status}}</li>
+  {{end}}
+  </ul>
+  <h2>Events</h2>
+  <ul>
+  {{range .WebhookEvents}}
+    <li>{{.ID}} {{.Type}} {{.Status}}</li>
+  {{end}}
+  </ul>
+</section>
+{{end}}

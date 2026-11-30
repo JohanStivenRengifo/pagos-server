@@ -1,0 +1,39 @@
+{{define "reviewContent"}}
+<section class="card">
+  <h1>Review and unmatched transfers</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <form method="post" action="/review">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="action" value="reconcile">
+    <div class="field">
+      <label for="intent_id">Payment intent ID</label>
+      <input id="intent_id" name="intent_id" type="text" required>
+    </div>
+    <div class="field">
+      <label for="inbound_id">Inbound message ID</label>
+      <input id="inbound_id" name="inbound_id" type="text" required>
+    </div>
+    <div class="field">
+      <label for="reason">Reason</label>
+      <input id="reason" name="reason" type="text" value="manual review">
+    </div>
+    <button type="submit">Reconcile manually</button>
+  </form>
+  <table>
+    <thead><tr><th>ID</th><th>Status</th><th>Amount</th><th>Payer</th><th>Suggestion</th></tr></thead>
+    <tbody>
+    {{range .Inbound}}
+      <tr>
+        <td>{{.ID}}</td>
+        <td>{{.Status}}</td>
+        <td>{{if .AmountCents}}{{.AmountCents}}{{end}}</td>
+        <td>{{.PayerName}}</td>
+        <td>{{.ReviewSuggestion}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

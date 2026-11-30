@@ -1,0 +1,31 @@
+{{define "onboardingContent"}}
+<section class="card">
+  <h1>Onboarding status</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <p>Gmail confirmation code: {{if .GmailFound}}{{.GmailCode}}{{else}}not found{{end}}</p>
+  <p>Outlook warning: do not use Outlook/Hotmail for inbound confirmations.</p>
+  <h2>Accounts</h2>
+  <table>
+    <thead><tr><th>Bank</th><th>Last4</th><th>Verified</th><th>Actions</th></tr></thead>
+    <tbody>
+    {{range .Accounts}}
+      <tr>
+        <td>{{.Bank}}</td>
+        <td>{{.Last4}}</td>
+        <td>{{.Verified}}</td>
+        <td>
+          <form method="post" action="/onboarding" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="verify_account">
+            <input type="hidden" name="account_id" value="{{.ID}}">
+            <button type="submit">Start verification</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
