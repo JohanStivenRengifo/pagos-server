@@ -157,7 +157,7 @@ func TestFraudSignalReportAndLookupExposeNoPlaintextOrVerdict(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"signal_hash", "verdict", "tenant_ids", "identifier"} {
+	for _, forbidden := range []string{"signal_hash", "verdict", "tenant_ids", "identifier", "first_reported_at", "last_reported_at"} {
 		if _, ok := payload[forbidden]; ok {
 			t.Fatalf("lookup response exposed %q: %s", forbidden, response.Body.String())
 		}

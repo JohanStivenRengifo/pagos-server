@@ -488,7 +488,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON fraud_signal_consents, fraud_signal_reports TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant fraud signal tenant privileges: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION fraud_signal_threshold(uuid, text, bytea, timestamptz) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION fraud_signal_threshold(text, bytea) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant fraud signal threshold function privilege: %v", err)
 	}
 

@@ -119,7 +119,7 @@ func TestFraudSignalsBecomeVisibleAtThreeOtherTenantsAndHideWhenDisabled(t *test
 			t.Fatalf("summary with %d reporting tenants = %+v, want invisible", i+1, summary)
 		}
 		if i == 2 && (summary == nil || summary.ReportingTenants != 3 || summary.Kind != domain.FraudSignalPhone ||
-			summary.FirstReportedAt.IsZero() || summary.LastReportedAt.IsZero() || summary.AgeSeconds < 0) {
+			summary.AgeSeconds < 0) {
 			t.Fatalf("summary with three reporting tenants = %+v", summary)
 		}
 	}
@@ -347,8 +347,10 @@ func TestFraudSignalReportsAndThresholdQueryRespectRLS(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO fraud_signal_reports (tenant_id, verification_request_id, signal_kind, signal_hash)
-		VALUES ($1, $2, 'PHONE', $3)`, reporters[1], verifications[0], make([]byte, 32)); err == nil {
+		VALUES ($1, $2, 'PHONE', $3)`, reporters[1], verifications[1], make([]byte, 32)); err == nil {
 		t.Fatal("cross-tenant report insert succeeded under attacker RLS context")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "row-level security") {
+		t.Fatalf("cross-tenant insert error = %v, want row-level security policy violation", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -365,10 +367,13 @@ func TestFraudSignalReportsAndThresholdQueryRespectRLS(t *testing.T) {
 		}
 	}
 	digest := domain.FraudSignalDigest(salt, domain.FraudSignalPhone, "+573001234567")
+	if _, err := rlsPool.Exec(ctx, `SELECT set_config('app.tenant_id', $1, false)`, observer); err != nil {
+		t.Fatal(err)
+	}
 	var thresholdCount int
 	if err := rlsPool.QueryRow(ctx, `
-		SELECT reporting_tenants FROM fraud_signal_threshold($1, 'PHONE', $2, now())`,
-		observer, digest[:]).Scan(&thresholdCount); err != nil || thresholdCount != 3 {
+		SELECT reporting_tenants FROM fraud_signal_threshold('PHONE', $1)`,
+		digest[:]).Scan(&thresholdCount); err != nil || thresholdCount != 3 {
 		t.Fatalf("threshold query with caller temporary relation shadows = %d, %v, want 3", thresholdCount, err)
 	}
 
@@ -377,14 +382,17 @@ func TestFraudSignalReportsAndThresholdQueryRespectRLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ownerTx.Rollback(ctx)
+	if _, err := ownerTx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, observer); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"fraud_signal_reports", "fraud_signal_consents", "fraud_signal_network_config"} {
 		if _, err := ownerTx.Exec(ctx, `CREATE TEMP TABLE `+table+` (LIKE public.`+table+` INCLUDING DEFAULTS)`); err != nil {
 			t.Fatalf("create owner temporary %s shadow: %v", table, err)
 		}
 	}
 	if err := ownerTx.QueryRow(ctx, `
-		SELECT reporting_tenants FROM fraud_signal_threshold($1, 'PHONE', $2, now())`,
-		observer, digest[:]).Scan(&thresholdCount); err != nil || thresholdCount != 3 {
+		SELECT reporting_tenants FROM fraud_signal_threshold('PHONE', $1)`,
+		digest[:]).Scan(&thresholdCount); err != nil || thresholdCount != 3 {
 		t.Fatalf("threshold query with owner temporary relation shadows = %d, %v, want 3", thresholdCount, err)
 	}
 

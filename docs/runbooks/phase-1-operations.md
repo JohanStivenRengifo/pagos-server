@@ -118,7 +118,7 @@ GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
 GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO pagos_runtime;
 GRANT SELECT ON fraud_signal_network_config TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON fraud_signal_consents, fraud_signal_reports TO pagos_runtime;
-GRANT EXECUTE ON FUNCTION fraud_signal_threshold(uuid, text, bytea, timestamptz) TO pagos_runtime;
+GRANT EXECUTE ON FUNCTION fraud_signal_threshold(text, bytea) TO pagos_runtime;
 
 GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
 GRANT SELECT ON retention_plans TO pagos_runtime;

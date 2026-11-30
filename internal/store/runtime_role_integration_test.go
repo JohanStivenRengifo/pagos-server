@@ -182,7 +182,7 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.fraud_signal_consents, `+quotedSchema+`.fraud_signal_reports TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.fraud_signal_threshold(uuid, text, bytea, timestamptz) TO `+quotedRuntime); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.fraud_signal_threshold(text, bytea) TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.retention_plans TO `+quotedRuntime); err != nil {

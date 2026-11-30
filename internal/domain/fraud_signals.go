@@ -65,8 +65,8 @@ type FraudSignalNetworkStatus struct {
 type FraudSignalSummary struct {
 	Kind             FraudSignalKind `json:"kind"`
 	ReportingTenants int             `json:"reporting_tenants"`
-	FirstReportedAt  time.Time       `json:"first_reported_at"`
-	LastReportedAt   time.Time       `json:"last_reported_at"`
+	FirstReportedAt  time.Time       `json:"-"`
+	LastReportedAt   time.Time       `json:"-"`
 	AgeSeconds       int64           `json:"age_seconds"`
 }
 

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -103,13 +105,13 @@ func (s *Store) WithdrawFraudSignalConsent(ctx context.Context, tenantID, reason
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE fraud_signal_reports
-			SET status='WITHDRAWN', reason='tenant consent withdrawn', updated_at=now()
+			SET status='WITHDRAWN', reason='CONSENT_WITHDRAWN', updated_at=now()
 			WHERE tenant_id=$1 AND status='ACTIVE'`, tenantID)
 		if err != nil {
 			return err
 		}
 		return writeAuditTx(ctx, tx, tenantID, "fraud_signal.consent.withdraw", "fraud_signal_consent", tenantID, map[string]any{
-			"reason": reason, "withdrawn_reports": tag.RowsAffected(),
+			"reason_hash": fraudSignalReasonHash(reason), "withdrawn_reports": tag.RowsAffected(),
 		})
 	})
 }
@@ -224,7 +226,7 @@ func (s *Store) LookupFraudSignal(ctx context.Context, tenantID string, kind dom
 		var first, last time.Time
 		err = tx.QueryRow(ctx, `
 			SELECT reporting_tenants, first_reported_at, last_reported_at
-			FROM fraud_signal_threshold($1, $2, $3, $4)`, tenantID, string(kind), digest[:], now.UTC(),
+			FROM fraud_signal_threshold($1, $2)`, string(kind), digest[:],
 		).Scan(&count, &first, &last)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -272,7 +274,7 @@ func (s *Store) changeFraudSignal(ctx context.Context, tenantID, signalID, reaso
 			SET status=$3, reason=$4, updated_at=$5
 			WHERE tenant_id=$1 AND id=$2 AND status='ACTIVE' AND expires_at>$5
 			RETURNING id::text, verification_request_id::text, signal_kind, status, reported_at, expires_at`,
-			tenantID, signalID, string(status), reason, now,
+			tenantID, signalID, string(status), "USER_PROVIDED", now,
 		).Scan(&report.ID, &report.VerificationRequestID, &report.Kind, &report.Status, &report.ReportedAt, &report.ExpiresAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			var exists bool
@@ -290,7 +292,7 @@ func (s *Store) changeFraudSignal(ctx context.Context, tenantID, signalID, reaso
 		report.ReportedAt = report.ReportedAt.UTC()
 		report.ExpiresAt = report.ExpiresAt.UTC()
 		return writeAuditTx(ctx, tx, tenantID, action, "fraud_signal", report.ID, map[string]any{
-			"status": report.Status, "reason": reason,
+			"status": report.Status, "reason_hash": fraudSignalReasonHash(reason),
 		})
 	})
 	return report, err
@@ -327,6 +329,11 @@ func fraudConsentStatus(consent domain.FraudSignalConsent, currentTerms string) 
 		consent.WithdrawnAt = &utc
 	}
 	return consent
+}
+
+func fraudSignalReasonHash(reason string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(reason)))
+	return hex.EncodeToString(sum[:])
 }
 
 func requireFraudConsent(ctx context.Context, tx pgx.Tx, tenantID, termsVersion string) error {

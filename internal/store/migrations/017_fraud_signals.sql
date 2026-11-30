@@ -83,10 +83,8 @@ CREATE POLICY fraud_signal_reports_network_aggregate ON fraud_signal_reports
     ));
 
 CREATE FUNCTION fraud_signal_threshold(
-    requesting_tenant_id uuid,
     reported_kind text,
-    reported_hash bytea,
-    as_of timestamptz
+    reported_hash bytea
 )
 RETURNS TABLE (
     reporting_tenants integer,
@@ -107,13 +105,13 @@ AS $$
       AND reports.signal_kind = reported_kind
       AND reports.signal_hash = reported_hash
       AND reports.status = 'ACTIVE'
-      AND reports.expires_at > as_of
-      AND reports.tenant_id <> requesting_tenant_id
+      AND reports.expires_at > now()
+      AND reports.tenant_id <> NULLIF(current_setting('app.tenant_id', true), '')::uuid
       AND reporter_consent.withdrawn_at IS NULL
       AND reporter_consent.terms_version = config.terms_version
       AND EXISTS (
           SELECT 1 FROM fraud_signal_consents requester_consent
-          WHERE requester_consent.tenant_id = requesting_tenant_id
+          WHERE requester_consent.tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
             AND requester_consent.withdrawn_at IS NULL
             AND requester_consent.terms_version = config.terms_version
       )
@@ -121,7 +119,7 @@ AS $$
     HAVING count(DISTINCT reports.tenant_id) >= 3
 $$;
 
-REVOKE ALL ON FUNCTION fraud_signal_threshold(uuid, text, bytea, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fraud_signal_threshold(text, bytea) FROM PUBLIC;
 
 -- Pin the function to the migration schema and keep temporary objects last.
 DO $$
@@ -129,7 +127,7 @@ DECLARE
     schema_name text := current_schema();
 BEGIN
     EXECUTE format(
-        'ALTER FUNCTION %I.fraud_signal_threshold(uuid, text, bytea, timestamptz) SET search_path = pg_catalog, %I, pg_temp',
+        'ALTER FUNCTION %I.fraud_signal_threshold(text, bytea) SET search_path = pg_catalog, %I, pg_temp',
         schema_name, schema_name
     );
 END
@@ -139,4 +137,4 @@ COMMENT ON TABLE fraud_signal_network_config IS 'Global opt-in flag, draft terms
 COMMENT ON COLUMN fraud_signal_network_config.hmac_salt IS 'Secret global HMAC-SHA256 key; rotation invalidates existing pseudonyms. Never expose through the API.';
 COMMENT ON TABLE fraud_signal_consents IS 'Tenant acceptance and withdrawal of the current fraud signal terms.';
 COMMENT ON TABLE fraud_signal_reports IS 'Tenant-scoped HMAC-SHA256 pseudonyms only. Plaintext phone, WhatsApp, receipt, and name data are never stored.';
-COMMENT ON FUNCTION fraud_signal_threshold(uuid, text, bytea, timestamptz) IS 'Returns count and age only for at least three distinct other consenting tenants; never returns verdicts or reporter identities.';
+COMMENT ON FUNCTION fraud_signal_threshold(text, bytea) IS 'Returns count and age only for at least three distinct other consenting tenants; never returns verdicts or reporter identities.';

@@ -51,6 +51,26 @@ func TestMigrateIsRepeatable(t *testing.T) {
 	}
 }
 
+func TestFraudSignalNetworkDefaultsOffOnFreshMigration(t *testing.T) {
+	pool := openTestPool(t)
+	ctx := context.Background()
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	var enabled bool
+	var salt []byte
+	var termsVersion string
+	if err := pool.QueryRow(ctx, `SELECT enabled, coalesce(hmac_salt, ''::bytea), terms_version FROM fraud_signal_network_config WHERE singleton`).Scan(&enabled, &salt, &termsVersion); err != nil {
+		t.Fatalf("read fraud signal defaults: %v", err)
+	}
+	if enabled || len(salt) != 0 {
+		t.Fatalf("default fraud signal config enabled=%t salt bytes=%d, want false/0", enabled, len(salt))
+	}
+	if termsVersion != "2026-11-30" {
+		t.Fatalf("default terms version = %q, want 2026-11-30", termsVersion)
+	}
+}
+
 func TestPendingAmountUniqueIndexIsTenantScoped(t *testing.T) {
 	pool := openTestPool(t)
 	ctx := context.Background()
