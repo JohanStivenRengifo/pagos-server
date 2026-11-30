@@ -13,6 +13,7 @@ type APIStore interface {
 	Ping(ctx context.Context) error
 	TenantByAPIKey(ctx context.Context, key string) (domain.Tenant, bool, error)
 	ResolveAPIKey(ctx context.Context, key string) (domain.APIKeyResolution, bool, error)
+	ConsumeAPIRateLimit(ctx context.Context, tenantID string, limit int, window time.Duration, now time.Time) (domain.APIRateLimitDecision, error)
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)
 	UpdateMailPolicy(ctx context.Context, tenantID string, policies []domain.MailSenderPolicy) error
 	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
@@ -56,6 +57,7 @@ type Server struct {
 	metrics              *observability.MailMetrics
 	silentMetrics        SilentTenantMetricsSource
 	silentPolicy         domain.SilentTenantPolicy
+	now                  func() time.Time
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
@@ -76,7 +78,10 @@ func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents
 }
 
 func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) *Server {
-	server := &Server{store: store, adminToken: adminToken, verificationMinCents: minAmountCents, verificationMaxCents: maxAmountCents}
+	server := &Server{
+		store: store, adminToken: adminToken, verificationMinCents: minAmountCents,
+		verificationMaxCents: maxAmountCents, now: time.Now,
+	}
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
 	}

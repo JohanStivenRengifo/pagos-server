@@ -23,6 +23,7 @@ type fakeStore struct {
 	intents          map[string]store.PaymentIntent
 	createIntentErr  error
 	lastIntentTenant string
+	listIntentCalls  int
 	inbound          map[string]store.InboundMessage
 	gmailCode        string
 	gmailOK          bool
@@ -51,6 +52,9 @@ type fakeStore struct {
 	deleteErr        error
 	lastDeleteTenant string
 	lastDeletePayer  string
+	rateWindows      map[string]fakeRateWindow
+	rateLimitCalls   int
+	rateLimitErr     error
 }
 
 func newFakeStore() *fakeStore {
@@ -91,6 +95,7 @@ func newFakeStore() *fakeStore {
 		metrics:          observability.NewMailMetrics(),
 		webhookEndpoints: make(map[string][]domain.WebhookEndpoint),
 		webhookEvents:    make(map[string][]domain.WebhookEvent),
+		rateWindows:      make(map[string]fakeRateWindow),
 	}
 }
 
@@ -136,6 +141,7 @@ func (f *fakeStore) GetPaymentIntent(_ context.Context, tenantID, id string) (st
 }
 
 func (f *fakeStore) ListPaymentIntents(_ context.Context, tenantID string, _, _ int) ([]store.PaymentIntent, error) {
+	f.listIntentCalls++
 	var result []store.PaymentIntent
 	for _, intent := range f.intents {
 		if intent.TenantID == tenantID {

@@ -317,6 +317,8 @@ Un tenant `SUSPENDED` recibe `403` en toda la API de tenant. El SMTP acepta el d
 
 La rotación de dirección devuelve un nuevo secreto una sola vez y audita el cambio. Sin `overlap_seconds`, la anterior deja de resolver inmediatamente; un overlap explícito mantiene las anteriores válidas solo durante ese plazo. Los planes y cuotas por defecto son `FREE`, 60 solicitudes por 60 segundos.
 
+Las rutas de tenant aplican una ventana fija persistida en PostgreSQL, aislada por tenant y por instancia. `PATCH /v1/admin/tenants/{id}` configura `api_rate_limit` y `api_rate_window_seconds`. Las respuestas autorizadas incluyen `RateLimit-Limit`, `RateLimit-Remaining` y `RateLimit-Reset` (segundos hasta el reinicio); al agotarse devuelven `429`. Las solicitudes `401`, los `403` de lifecycle/scope/rol y las rutas administrativas con `ADMIN_TOKEN` no consumen la cuota del tenant.
+
 Después de `expires_at`, el intent permanece `PENDING` y reserva su monto durante `grace_window` (60 min por defecto). Una alerta auténtica dentro de esa gracia produce `LATE_MATCHED` y el evento `payment_intent.late_matched`. Al terminar la gracia, el intent pasa a `EXPIRED` y el monto puede reasignarse. Un tenant puede configurar `grace_window_seconds: 0` explícitamente para desactivar la gracia.
 
 El SMTP limita la ingesta a 10 mensajes por minuto por tenant y 30 por minuto por IP. La evidencia `REVIEW` tiene una cuota de 64 MiB por tenant; al superarla, el SMTP responde `552`.

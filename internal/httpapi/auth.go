@@ -35,7 +35,7 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) tenantOnly(next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) tenantAuthenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r)
 		if token == "" {
@@ -68,7 +68,7 @@ func (s *Server) tenantOnly(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) tenantScope(scope domain.Scope, next http.HandlerFunc) http.HandlerFunc {
-	return s.tenantOnly(func(w http.ResponseWriter, r *http.Request) {
+	return s.tenantAuthenticated(func(w http.ResponseWriter, r *http.Request) {
 		auth, ok := r.Context().Value(authContextKey).(tenantAuth)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -78,12 +78,12 @@ func (s *Server) tenantScope(scope domain.Scope, next http.HandlerFunc) http.Han
 			writeError(w, http.StatusForbidden, "insufficient scope")
 			return
 		}
-		next(w, r)
+		s.consumeTenantRateLimit(w, r, next)
 	})
 }
 
 func (s *Server) tenantAdminOnly(next http.HandlerFunc) http.HandlerFunc {
-	return s.tenantOnly(func(w http.ResponseWriter, r *http.Request) {
+	return s.tenantAuthenticated(func(w http.ResponseWriter, r *http.Request) {
 		auth, ok := r.Context().Value(authContextKey).(tenantAuth)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -97,7 +97,7 @@ func (s *Server) tenantAdminOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "owner or admin role required")
 			return
 		}
-		next(w, r)
+		s.consumeTenantRateLimit(w, r, next)
 	})
 }
 
