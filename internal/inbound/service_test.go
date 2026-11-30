@@ -106,6 +106,19 @@ func TestServiceSendsSecurityMismatchesToReview(t *testing.T) {
 	}
 }
 
+func TestServiceRecordsAuthenticatedParserFailuresAsParseFailed(t *testing.T) {
+	fixture := signedBank(t, registeredEmail, "Your payment amount is 100000", []string{"from", "to", "date", "message-id"})
+	repo := &fakeRepository{tenant: store.Tenant{ID: "tenant-1", Status: domain.TenantActive, RegisteredEmail: registeredEmail, AccountSuffix: "4321"}}
+	service := NewService(repo, fixture.LookupTXT)
+
+	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	if len(repo.ingested) != 0 || len(repo.reviews) != 1 || repo.reviews[0].Status != "PARSE_FAILED" {
+		t.Fatalf("ingested=%d reviews=%+v", len(repo.ingested), repo.reviews)
+	}
+}
+
 func TestServiceReviewsModifiedBody(t *testing.T) {
 	fixture := signedBank(t, registeredEmail, "Monto: $100.000,00\nCuenta destino: 4321",
 		[]string{"from", "to", "date", "message-id"})

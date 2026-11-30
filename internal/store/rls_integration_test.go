@@ -467,11 +467,14 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant schema usage: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries, tenant_silent_state TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant table privileges: %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant audit privileges: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, UPDATE ON silent_tenant_metrics TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant silent tenant metrics privileges: %v", err)
 	}
 
 	var superuser, bypassRLS bool

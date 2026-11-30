@@ -207,6 +207,22 @@ func (s *Server) mailMetrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.metrics.Snapshot())
 }
 
+func (s *Server) silentTenantMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.silentMetrics == nil {
+		writeError(w, http.StatusServiceUnavailable, "metrics unavailable")
+		return
+	}
+	metrics, err := s.silentMetrics.SilentTenantMetrics(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read silent tenant metrics")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"thresholds": s.silentPolicy,
+		"metrics":    metrics,
+	})
+}
+
 func (s *Server) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := requireTenant(w, r)
 	if !ok {
@@ -415,7 +431,7 @@ func validUUID(value string) bool { return uuidPattern.MatchString(value) }
 
 func validInboundStatus(value string) bool {
 	switch value {
-	case "MATCHED", "LATE_MATCHED", "UNMATCHED", "REVIEW", "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED":
+	case "MATCHED", "LATE_MATCHED", "UNMATCHED", "REVIEW", "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED", "PARSE_FAILED":
 		return true
 	default:
 		return false

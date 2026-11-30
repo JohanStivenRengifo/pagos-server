@@ -441,7 +441,7 @@ func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (Inb
 
 func reviewStatus(status string) string {
 	switch status {
-	case "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED":
+	case "IGNORED", "REJECTED_FOREIGN_ACCOUNT", "REJECTED_AUTH", "DKIM_BODY_MODIFIED", "ACCOUNT_UNVERIFIED", "ACCOUNT_VERIFIED", "TENANT_SUSPENDED", "PARSE_FAILED":
 		return status
 	default:
 		return "REVIEW"

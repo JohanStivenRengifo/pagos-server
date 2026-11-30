@@ -40,6 +40,9 @@ $env:WEBHOOK_RETRY_BASE = '1s'
 $env:WEBHOOK_RETRY_MAX = '1m'
 $env:WEBHOOK_POLL_INTERVAL = '1s'
 $env:WEBHOOK_REQUEST_TIMEOUT = '10s'
+$env:SILENT_TENANT_HOURS = '24'
+$env:SILENT_TENANT_PARSE_FAILURE_PERCENT = '20'
+$env:SILENT_TENANT_POLL_INTERVAL = '5m'
 ```
 
 El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
@@ -129,6 +132,7 @@ Administración:
 - `PATCH /v1/admin/tenants/{id}` (`status`, `plan`, `api_rate_limit`, `api_rate_window_seconds`)
 - `POST /v1/admin/tenants/{id}/inbound-address/rotate` (`overlap_seconds`, 0 por defecto)
 - `GET /v1/admin/mail-metrics`
+- `GET /v1/admin/silent-tenants`
 
 Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa. No hay endpoint público para aprobar revisiones.
 
@@ -199,6 +203,33 @@ loopback, redes privadas, CGNAT, benchmark, documentación, reservadas, link-loc
 multicast y metadatos de nube; también desactiva proxies y redirects para evitar saltos de
 egress. No existe una excepción de configuración de producción; solo las pruebas pueden
 habilitar loopback mediante una opción explícita del sender de pruebas.
+
+## Detección de tenants silenciosos
+
+El detector se ejecuta en `cmd/server` cada `SILENT_TENANT_POLL_INTERVAL` (5 min por
+defecto), en páginas de hasta 100 tenants, y se cancela junto con el worker de
+webhooks durante el apagado. Solo evalúa tenants `ACTIVE` con al menos un correo
+bancario que el parser haya aceptado históricamente. Un correo autenticado que no
+coincide con un intent, queda en revisión o es una plantilla ignorada también
+prueba que el parser está funcionando.
+
+Un tenant entra en incidente cuando se cumple alguna de estas condiciones en la
+ventana de `SILENT_TENANT_HOURS` (24 h por defecto):
+
+- No hay un parseo exitoso posterior al inicio de la ventana.
+- Hay al menos 20 intentos de parseo y más del
+  `SILENT_TENANT_PARSE_FAILURE_PERCENT` (20% por defecto) terminan en
+  `PARSE_FAILED`. El umbral es estricto: exactamente 20% no abre incidente.
+
+`PARSE_FAILED` identifica un correo bancario autenticado que el parser no reconoce;
+no incluye fallos de DKIM, remitente no confiable ni tenants suspendidos. El
+estado queda persistido por tenant y cada incidente emite un único
+`tenant.silent` mediante el outbox. Una recuperación cierra el incidente; si el
+tenant vuelve a degradarse se abre uno nuevo con otro `event_id`.
+
+`GET /v1/admin/silent-tenants`, autenticado con `ADMIN_TOKEN`, devuelve los
+umbrales vigentes y los contadores persistidos `evaluations`, `incidents_opened`,
+`recoveries`, `silent_tenants` y `last_evaluated_at`.
 
 ## Configurar Gmail
 

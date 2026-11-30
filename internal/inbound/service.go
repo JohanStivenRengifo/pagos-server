@@ -119,7 +119,7 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 
 	payment, parserVersion, parseErr := s.parse(authenticated.Raw)
 	if parseErr != nil {
-		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "REVIEW", "parser rejected authenticated bank message"))
+		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "PARSE_FAILED", "parser rejected authenticated bank message"))
 	}
 	if payment.Classification == domain.IgnoredTransfer {
 		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "IGNORED", "template is not money received by transfer"))

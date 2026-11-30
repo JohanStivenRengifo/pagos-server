@@ -57,10 +57,10 @@ type AuditRepository interface {
 }
 
 type WebhookRepository interface {
+	WebhookEventEmitter
 	CreateWebhookEndpoint(ctx context.Context, input NewWebhookEndpoint) (CreatedWebhookEndpoint, error)
 	ListWebhookEndpoints(ctx context.Context, tenantID string) ([]WebhookEndpoint, error)
 	GetWebhookEndpoint(ctx context.Context, tenantID, endpointID string) (WebhookEndpoint, bool, error)
-	EmitWebhookEvent(ctx context.Context, input NewWebhookEvent) (WebhookEvent, bool, error)
 	ListWebhookEvents(ctx context.Context, tenantID, status string, limit int) ([]WebhookEvent, error)
 	GetWebhookEvent(ctx context.Context, tenantID, eventID string) (WebhookEvent, bool, error)
 	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)

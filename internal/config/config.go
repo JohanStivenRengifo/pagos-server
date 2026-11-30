@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -10,34 +11,40 @@ import (
 )
 
 type Config struct {
-	DatabaseURL           string
-	AdminToken            string
-	HTTPAddr              string
-	SMTPAddr              string
-	SMTPDomain            string
-	VerificationMinCents  int64
-	VerificationMaxCents  int64
-	WebhookMaxAttempts    int
-	WebhookRetryBase      time.Duration
-	WebhookRetryMax       time.Duration
-	WebhookPollInterval   time.Duration
-	WebhookRequestTimeout time.Duration
+	DatabaseURL                     string
+	AdminToken                      string
+	HTTPAddr                        string
+	SMTPAddr                        string
+	SMTPDomain                      string
+	VerificationMinCents            int64
+	VerificationMaxCents            int64
+	WebhookMaxAttempts              int
+	WebhookRetryBase                time.Duration
+	WebhookRetryMax                 time.Duration
+	WebhookPollInterval             time.Duration
+	WebhookRequestTimeout           time.Duration
+	SilentTenantHours               int64
+	SilentTenantParseFailurePercent float64
+	SilentTenantPollInterval        time.Duration
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		DatabaseURL:           strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		AdminToken:            strings.TrimSpace(os.Getenv("ADMIN_TOKEN")),
-		HTTPAddr:              envOrDefault("HTTP_ADDR", ":8080"),
-		SMTPAddr:              envOrDefault("SMTP_ADDR", ":25"),
-		SMTPDomain:            envOrDefault("SMTP_DOMAIN", "in.tudominio.co"),
-		VerificationMinCents:  100,
-		VerificationMaxCents:  9999,
-		WebhookMaxAttempts:    5,
-		WebhookRetryBase:      time.Second,
-		WebhookRetryMax:       time.Minute,
-		WebhookPollInterval:   time.Second,
-		WebhookRequestTimeout: 10 * time.Second,
+		DatabaseURL:                     strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		AdminToken:                      strings.TrimSpace(os.Getenv("ADMIN_TOKEN")),
+		HTTPAddr:                        envOrDefault("HTTP_ADDR", ":8080"),
+		SMTPAddr:                        envOrDefault("SMTP_ADDR", ":25"),
+		SMTPDomain:                      envOrDefault("SMTP_DOMAIN", "in.tudominio.co"),
+		VerificationMinCents:            100,
+		VerificationMaxCents:            9999,
+		WebhookMaxAttempts:              5,
+		WebhookRetryBase:                time.Second,
+		WebhookRetryMax:                 time.Minute,
+		WebhookPollInterval:             time.Second,
+		WebhookRequestTimeout:           10 * time.Second,
+		SilentTenantHours:               24,
+		SilentTenantParseFailurePercent: 20,
+		SilentTenantPollInterval:        5 * time.Minute,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -81,6 +88,25 @@ func Load() (Config, error) {
 	if cfg.WebhookPollInterval <= 0 || cfg.WebhookRequestTimeout <= 0 {
 		return Config{}, errors.New("WEBHOOK_POLL_INTERVAL and WEBHOOK_REQUEST_TIMEOUT must be positive")
 	}
+	if cfg.SilentTenantHours, err = envInt64("SILENT_TENANT_HOURS", cfg.SilentTenantHours); err != nil {
+		return Config{}, err
+	}
+	if cfg.SilentTenantParseFailurePercent, err = envFloat("SILENT_TENANT_PARSE_FAILURE_PERCENT", cfg.SilentTenantParseFailurePercent); err != nil {
+		return Config{}, err
+	}
+	if cfg.SilentTenantPollInterval, err = envDuration("SILENT_TENANT_POLL_INTERVAL", cfg.SilentTenantPollInterval); err != nil {
+		return Config{}, err
+	}
+	if cfg.SilentTenantHours < 1 || cfg.SilentTenantHours > 8760 {
+		return Config{}, errors.New("SILENT_TENANT_HOURS must be between 1 and 8760")
+	}
+	if math.IsNaN(cfg.SilentTenantParseFailurePercent) || math.IsInf(cfg.SilentTenantParseFailurePercent, 0) ||
+		cfg.SilentTenantParseFailurePercent <= 0 || cfg.SilentTenantParseFailurePercent > 100 {
+		return Config{}, errors.New("SILENT_TENANT_PARSE_FAILURE_PERCENT must be greater than 0 and at most 100")
+	}
+	if cfg.SilentTenantPollInterval <= 0 {
+		return Config{}, errors.New("SILENT_TENANT_POLL_INTERVAL must be positive")
+	}
 	return cfg, nil
 }
 
@@ -92,6 +118,18 @@ func envInt64(name string, fallback int64) (int64, error) {
 	parsed, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%s must be an integer: %w", name, err)
+	}
+	return parsed, nil
+}
+
+func envFloat(name string, fallback float64) (float64, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a number: %w", name, err)
 	}
 	return parsed, nil
 }

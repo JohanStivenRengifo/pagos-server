@@ -43,12 +43,18 @@ type APIStore interface {
 	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)
 }
 
+type SilentTenantMetricsSource interface {
+	SilentTenantMetrics(ctx context.Context) (domain.SilentTenantMetrics, error)
+}
+
 type Server struct {
 	store                APIStore
 	adminToken           string
 	verificationMinCents int64
 	verificationMaxCents int64
 	metrics              *observability.MailMetrics
+	silentMetrics        SilentTenantMetricsSource
+	silentPolicy         domain.SilentTenantPolicy
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
@@ -56,40 +62,58 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 }
 
 func NewWithVerificationRange(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) http.Handler {
+	return newServer(store, adminToken, minAmountCents, maxAmountCents, metrics...).routes()
+}
+
+func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
+	mailMetrics *observability.MailMetrics, silentMetrics SilentTenantMetricsSource, silentPolicy domain.SilentTenantPolicy,
+) http.Handler {
+	server := newServer(store, adminToken, minAmountCents, maxAmountCents, mailMetrics)
+	server.silentMetrics = silentMetrics
+	server.silentPolicy = silentPolicy
+	return server.routes()
+}
+
+func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) *Server {
 	server := &Server{store: store, adminToken: adminToken, verificationMinCents: minAmountCents, verificationMaxCents: maxAmountCents}
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
 	}
+	return server
+}
+
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", server.health)
-	mux.HandleFunc("POST /v1/admin/tenants", server.adminOnly(server.createTenant))
-	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", server.adminOnly(server.updateMailPolicy))
-	mux.HandleFunc("PUT /v1/admin/tenants/{id}/account", server.adminOnly(server.updateTenantAccount))
-	mux.HandleFunc("PATCH /v1/admin/tenants/{id}", server.adminOnly(server.updateTenantLifecycle))
-	mux.HandleFunc("POST /v1/admin/tenants/{id}/inbound-address/rotate", server.adminOnly(server.rotateInboundAddress))
-	mux.HandleFunc("GET /v1/admin/mail-metrics", server.adminOnly(server.mailMetrics))
-	mux.HandleFunc("POST /v1/payment-intents", server.tenantScope(domain.ScopeIntentsWrite, server.createPaymentIntent))
-	mux.HandleFunc("GET /v1/payment-intents", server.tenantScope(domain.ScopeIntentsRead, server.listPaymentIntents))
-	mux.HandleFunc("GET /v1/payment-intents/{id}", server.tenantScope(domain.ScopeIntentsRead, server.getPaymentIntent))
-	mux.HandleFunc("GET /v1/inbound-messages", server.tenantScope(domain.ScopeIntentsRead, server.listInboundMessages))
-	mux.HandleFunc("GET /v1/inbound-messages/{id}", server.tenantScope(domain.ScopeIntentsRead, server.getInboundMessage))
-	mux.HandleFunc("GET /v1/gmail-confirmation", server.tenantScope(domain.ScopeIntentsRead, server.gmailConfirmation))
-	mux.HandleFunc("GET /v1/accounts", server.tenantScope(domain.ScopeIntentsRead, server.listTenantAccounts))
-	mux.HandleFunc("POST /v1/accounts/{id}/verification-challenge", server.tenantAdminOnly(server.createVerificationChallenge))
-	mux.HandleFunc("GET /v1/api-keys", server.tenantAdminOnly(server.listAPIKeys))
-	mux.HandleFunc("POST /v1/api-keys", server.tenantAdminOnly(server.createAPIKey))
-	mux.HandleFunc("DELETE /v1/api-keys/{id}", server.tenantAdminOnly(server.revokeAPIKey))
-	mux.HandleFunc("POST /v1/api-keys/{id}/rotate", server.tenantAdminOnly(server.rotateAPIKey))
-	mux.HandleFunc("POST /v1/users", server.tenantAdminOnly(server.createUser))
-	mux.HandleFunc("GET /v1/users", server.tenantAdminOnly(server.listUsers))
-	mux.HandleFunc("POST /v1/memberships", server.tenantAdminOnly(server.createMembership))
-	mux.HandleFunc("GET /v1/memberships", server.tenantAdminOnly(server.listMemberships))
-	mux.HandleFunc("GET /v1/audit", server.tenantAdminOnly(server.listAudit))
-	mux.HandleFunc("POST /v1/webhooks", server.tenantScope(domain.ScopeWebhooksManage, server.createWebhook))
-	mux.HandleFunc("GET /v1/webhooks", server.tenantScope(domain.ScopeWebhooksManage, server.listWebhooks))
-	mux.HandleFunc("GET /v1/webhooks/{id}", server.tenantScope(domain.ScopeWebhooksManage, server.getWebhook))
-	mux.HandleFunc("GET /v1/webhook-events", server.tenantScope(domain.ScopeWebhooksManage, server.listWebhookEvents))
-	mux.HandleFunc("GET /v1/webhook-events/{id}", server.tenantScope(domain.ScopeWebhooksManage, server.getWebhookEvent))
-	mux.HandleFunc("POST /v1/webhook-events/{id}/replay", server.tenantScope(domain.ScopeWebhooksManage, server.replayWebhookEvent))
+	mux.HandleFunc("GET /v1/health", s.health)
+	mux.HandleFunc("POST /v1/admin/tenants", s.adminOnly(s.createTenant))
+	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", s.adminOnly(s.updateMailPolicy))
+	mux.HandleFunc("PUT /v1/admin/tenants/{id}/account", s.adminOnly(s.updateTenantAccount))
+	mux.HandleFunc("PATCH /v1/admin/tenants/{id}", s.adminOnly(s.updateTenantLifecycle))
+	mux.HandleFunc("POST /v1/admin/tenants/{id}/inbound-address/rotate", s.adminOnly(s.rotateInboundAddress))
+	mux.HandleFunc("GET /v1/admin/mail-metrics", s.adminOnly(s.mailMetrics))
+	mux.HandleFunc("GET /v1/admin/silent-tenants", s.adminOnly(s.silentTenantMetrics))
+	mux.HandleFunc("POST /v1/payment-intents", s.tenantScope(domain.ScopeIntentsWrite, s.createPaymentIntent))
+	mux.HandleFunc("GET /v1/payment-intents", s.tenantScope(domain.ScopeIntentsRead, s.listPaymentIntents))
+	mux.HandleFunc("GET /v1/payment-intents/{id}", s.tenantScope(domain.ScopeIntentsRead, s.getPaymentIntent))
+	mux.HandleFunc("GET /v1/inbound-messages", s.tenantScope(domain.ScopeIntentsRead, s.listInboundMessages))
+	mux.HandleFunc("GET /v1/inbound-messages/{id}", s.tenantScope(domain.ScopeIntentsRead, s.getInboundMessage))
+	mux.HandleFunc("GET /v1/gmail-confirmation", s.tenantScope(domain.ScopeIntentsRead, s.gmailConfirmation))
+	mux.HandleFunc("GET /v1/accounts", s.tenantScope(domain.ScopeIntentsRead, s.listTenantAccounts))
+	mux.HandleFunc("POST /v1/accounts/{id}/verification-challenge", s.tenantAdminOnly(s.createVerificationChallenge))
+	mux.HandleFunc("GET /v1/api-keys", s.tenantAdminOnly(s.listAPIKeys))
+	mux.HandleFunc("POST /v1/api-keys", s.tenantAdminOnly(s.createAPIKey))
+	mux.HandleFunc("DELETE /v1/api-keys/{id}", s.tenantAdminOnly(s.revokeAPIKey))
+	mux.HandleFunc("POST /v1/api-keys/{id}/rotate", s.tenantAdminOnly(s.rotateAPIKey))
+	mux.HandleFunc("POST /v1/users", s.tenantAdminOnly(s.createUser))
+	mux.HandleFunc("GET /v1/users", s.tenantAdminOnly(s.listUsers))
+	mux.HandleFunc("POST /v1/memberships", s.tenantAdminOnly(s.createMembership))
+	mux.HandleFunc("GET /v1/memberships", s.tenantAdminOnly(s.listMemberships))
+	mux.HandleFunc("GET /v1/audit", s.tenantAdminOnly(s.listAudit))
+	mux.HandleFunc("POST /v1/webhooks", s.tenantScope(domain.ScopeWebhooksManage, s.createWebhook))
+	mux.HandleFunc("GET /v1/webhooks", s.tenantScope(domain.ScopeWebhooksManage, s.listWebhooks))
+	mux.HandleFunc("GET /v1/webhooks/{id}", s.tenantScope(domain.ScopeWebhooksManage, s.getWebhook))
+	mux.HandleFunc("GET /v1/webhook-events", s.tenantScope(domain.ScopeWebhooksManage, s.listWebhookEvents))
+	mux.HandleFunc("GET /v1/webhook-events/{id}", s.tenantScope(domain.ScopeWebhooksManage, s.getWebhookEvent))
+	mux.HandleFunc("POST /v1/webhook-events/{id}/replay", s.tenantScope(domain.ScopeWebhooksManage, s.replayWebhookEvent))
 	return mux
 }

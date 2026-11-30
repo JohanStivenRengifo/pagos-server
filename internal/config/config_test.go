@@ -20,6 +20,9 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("WEBHOOK_RETRY_MAX", "")
 	t.Setenv("WEBHOOK_POLL_INTERVAL", "")
 	t.Setenv("WEBHOOK_REQUEST_TIMEOUT", "")
+	t.Setenv("SILENT_TENANT_HOURS", "")
+	t.Setenv("SILENT_TENANT_PARSE_FAILURE_PERCENT", "")
+	t.Setenv("SILENT_TENANT_POLL_INTERVAL", "")
 }
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
@@ -114,6 +117,44 @@ func TestLoadRejectsUnboundedOrInvalidWebhookPolicy(t *testing.T) {
 			t.Fatal("Load() accepted max backoff below initial backoff")
 		}
 	})
+}
+
+func TestLoadConfiguresSilentTenantDetection(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SilentTenantHours != 24 || cfg.SilentTenantParseFailurePercent != 20 || cfg.SilentTenantPollInterval != 5*time.Minute {
+		t.Fatalf("silent tenant defaults = %+v", cfg)
+	}
+	t.Setenv("SILENT_TENANT_HOURS", "48")
+	t.Setenv("SILENT_TENANT_PARSE_FAILURE_PERCENT", "12.5")
+	t.Setenv("SILENT_TENANT_POLL_INTERVAL", "30s")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SilentTenantHours != 48 || cfg.SilentTenantParseFailurePercent != 12.5 || cfg.SilentTenantPollInterval != 30*time.Second {
+		t.Fatalf("configured silent tenant policy = %+v", cfg)
+	}
+}
+
+func TestLoadRejectsInvalidSilentTenantConfiguration(t *testing.T) {
+	for _, values := range [][2]string{
+		{"SILENT_TENANT_HOURS", "0"}, {"SILENT_TENANT_HOURS", "8761"}, {"SILENT_TENANT_HOURS", "invalid"},
+		{"SILENT_TENANT_PARSE_FAILURE_PERCENT", "0"}, {"SILENT_TENANT_PARSE_FAILURE_PERCENT", "101"},
+		{"SILENT_TENANT_PARSE_FAILURE_PERCENT", "NaN"}, {"SILENT_TENANT_PARSE_FAILURE_PERCENT", "invalid"},
+		{"SILENT_TENANT_POLL_INTERVAL", "0s"}, {"SILENT_TENANT_POLL_INTERVAL", "invalid"},
+	} {
+		t.Run(values[0]+"="+values[1], func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv(values[0], values[1])
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() accepted invalid silent tenant configuration")
+			}
+		})
+	}
 }
 
 func TestLoadRequiresDatabaseURL(t *testing.T) {

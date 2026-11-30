@@ -19,6 +19,11 @@ func newTestStore(t *testing.T) *Store {
 	if _, err := pool.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("clean test database: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE silent_tenant_metrics
+		SET evaluations=0, incidents_opened=0, recoveries=0, silent_tenants=0, last_evaluated_at=NULL`); err != nil {
+		t.Fatalf("reset silent tenant metrics: %v", err)
+	}
 	return &Store{pool: pool}
 }
 

@@ -15,6 +15,7 @@ import (
 	"pagos/internal/domain"
 	"pagos/internal/httpapi"
 	"pagos/internal/inbound"
+	"pagos/internal/silent"
 	"pagos/internal/store"
 	webhookworker "pagos/internal/webhook"
 )
@@ -44,7 +45,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4)
 	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{
 		RetryPolicy:  domain.RetryPolicy{MaxAttempts: cfg.WebhookMaxAttempts, InitialBackoff: cfg.WebhookRetryBase, MaxBackoff: cfg.WebhookRetryMax},
 		PollInterval: cfg.WebhookPollInterval,
@@ -70,6 +71,33 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 	}()
 
+	detector, err := silent.New(repo, repo, silent.Config{
+		Policy: domain.SilentTenantPolicy{
+			SilenceHours: cfg.SilentTenantHours, ParseFailurePercent: cfg.SilentTenantParseFailurePercent,
+			MinParseAttempts: 20,
+		},
+		PollInterval: cfg.SilentTenantPollInterval,
+		TenantLimit:  100,
+	})
+	if err != nil {
+		cancelWorker()
+		return err
+	}
+	detectorCtx, cancelDetector := context.WithCancel(ctx)
+	detectorDone := make(chan struct{})
+	defer func() {
+		cancelDetector()
+		if err := waitForWorker(detectorDone, 5*time.Second); err != nil {
+			log.Printf("silent tenant detector did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(detectorDone)
+		if err := detector.Run(detectorCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
+
 	service := inbound.NewServiceWithResolver(repo)
 	smtpServer := smtp.NewServer(inbound.NewBackendWithContext(ctx, tenantResolver{repo: repo}, service))
 	smtpServer.Addr = cfg.SMTPAddr
@@ -81,8 +109,9 @@ func run(ctx context.Context, cfg config.Config) error {
 	smtpServer.ErrorLog = log.Default()
 
 	httpServer := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewWithVerificationRange(repo, cfg.AdminToken, cfg.VerificationMinCents, cfg.VerificationMaxCents, service.Metrics()),
+		Addr: cfg.HTTPAddr,
+		Handler: httpapi.NewWithOperationalMetrics(repo, cfg.AdminToken, cfg.VerificationMinCents,
+			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy()),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -95,10 +124,12 @@ func run(ctx context.Context, cfg config.Config) error {
 	select {
 	case <-ctx.Done():
 		cancelWorker()
+		cancelDetector()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
 	case err := <-errCh:
 		cancelWorker()
+		cancelDetector()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err
 	}
