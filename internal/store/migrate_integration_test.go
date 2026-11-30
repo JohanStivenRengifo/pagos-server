@@ -46,8 +46,8 @@ func TestMigrateIsRepeatable(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 11 {
-		t.Fatalf("migration count = %d, want 11", count)
+	if count != 12 {
+		t.Fatalf("migration count = %d, want 12", count)
 	}
 }
 

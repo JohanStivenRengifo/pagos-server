@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/observability"
 	"pagos/internal/store"
+	"pagos/internal/testutil"
 )
 
 func TestHTTPIntegrationWithRealStore(t *testing.T) {
@@ -53,7 +54,7 @@ func TestHTTPIntegrationWithRealStore(t *testing.T) {
 	if _, err := pool.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.New(ctx, testURL)
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}

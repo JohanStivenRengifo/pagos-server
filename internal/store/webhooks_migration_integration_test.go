@@ -114,7 +114,7 @@ func TestWebhookFixesMigrationUpgradeUnderRestrictedOwnerRole(t *testing.T) {
 		t.Fatalf("outbox FORCE RLS = %t, %v", forced, err)
 	}
 
-	repo := &Store{pool: pool}
+	repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
 	type migrationFixture struct {
 		tenant  CreatedTenant
 		status  domain.TenantStatus

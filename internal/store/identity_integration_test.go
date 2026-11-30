@@ -120,7 +120,7 @@ func TestIdentityMigrationCreatesLegacyAPIKeyWithAdminScope(t *testing.T) {
 		t.Fatalf("legacy scopes = %v, want [admin]", scopes)
 	}
 
-	repo := &Store{pool: pool}
+	repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
 	resolved, ok, err := repo.ResolveAPIKey(ctx, secret)
 	if err != nil || !ok || resolved.Tenant.ID != tenantID || resolved.KeyID != keyID || !domain.HasScope(resolved.Scopes, domain.ScopeAdmin) {
 		t.Fatalf("ResolveAPIKey() = %+v, %v, %v", resolved, ok, err)
@@ -147,7 +147,7 @@ func TestCreateTenantProvisions256BitHashedAPIKey(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("clean test database: %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	created, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "key-bits@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
@@ -202,7 +202,7 @@ func TestAPIKeyRotationOverlapAndImmediateRevocation(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("clean test database: %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "rotation@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
@@ -298,7 +298,7 @@ func TestUsersMembershipsAndScopesValidateAndStayTenantScoped(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("clean test database: %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenantA := createIdentityTenant(t, repo, "identity-a")
 	tenantB := createIdentityTenant(t, repo, "identity-b")
 
@@ -366,7 +366,7 @@ func TestAuditRecordsIdentityAndTenantChangesWithoutSecrets(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("clean test database: %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "audit@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
@@ -449,7 +449,7 @@ func TestAuditLogIsAppendOnlyForApplicationRole(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	app := openRLSRolePool(t, admin)
-	repo := &Store{pool: app}
+	repo := &Store{pool: app, rawMailCipher: testStoreCipher(t)}
 	tenant := createIdentityTenant(t, repo, "append-only")
 	entries, err := repo.ListAudit(ctx, tenant.ID, 10, 0)
 	if err != nil || len(entries) != 1 {
@@ -513,7 +513,7 @@ func TestIdentityTablesEnforceTenantRLS(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	app := openRLSRolePool(t, admin)
-	repo := &Store{pool: app}
+	repo := &Store{pool: app, rawMailCipher: testStoreCipher(t)}
 	attacker := createIdentityTenant(t, repo, "rls-identity-attacker")
 	victim := createIdentityTenant(t, repo, "rls-identity-victim")
 	attackerUser, err := repo.CreateUser(ctx, NewUser{TenantID: attacker.ID, Email: "attacker@example.com"})

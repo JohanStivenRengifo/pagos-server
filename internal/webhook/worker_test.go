@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/domain"
 	"pagos/internal/store"
+	"pagos/internal/testutil"
 )
 
 const testWebhookSecret = "01234567890123456789012345678901"
@@ -589,7 +590,7 @@ func newWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema)
+	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -639,7 +640,7 @@ func newRestrictedWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant
 	query := parsedURL.Query()
 	query.Set("search_path", schema)
 	parsedURL.RawQuery = query.Encode()
-	repo, err := store.New(ctx, parsedURL.String())
+	repo, err := store.New(ctx, parsedURL.String(), testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}

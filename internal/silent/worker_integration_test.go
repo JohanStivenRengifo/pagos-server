@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/domain"
 	"pagos/internal/store"
+	"pagos/internal/testutil"
 )
 
 func TestDetectorEmitsOncePerIncidentAndResetsAfterRecoveryWithRealPostgres(t *testing.T) {
@@ -144,7 +145,7 @@ func newRestrictedSilentWorkerFixture(t *testing.T) (*store.Store, store.Created
 	query := parsedURL.Query()
 	query.Set("search_path", schema)
 	parsedURL.RawQuery = query.Encode()
-	repo, err := store.New(ctx, parsedURL.String())
+	repo, err := store.New(ctx, parsedURL.String(), testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +190,7 @@ func newSilentWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema)
+	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,6 +47,10 @@ type fakeStore struct {
 	webhookEvents    map[string][]domain.WebhookEvent
 	replayGeneration int
 	replayTenant     string
+	deleteResult     domain.PayerDeletionResult
+	deleteErr        error
+	lastDeleteTenant string
+	lastDeletePayer  string
 }
 
 func newFakeStore() *fakeStore {
@@ -157,6 +161,12 @@ func (f *fakeStore) ListInboundMessages(_ context.Context, tenantID, _ string, _
 		}
 	}
 	return result, nil
+}
+
+func (f *fakeStore) DeletePayerData(_ context.Context, tenantID, payerID string) (domain.PayerDeletionResult, error) {
+	f.lastDeleteTenant = tenantID
+	f.lastDeletePayer = payerID
+	return f.deleteResult, f.deleteErr
 }
 
 func (f *fakeStore) LatestGmailConfirmation(_ context.Context, tenantID string, _ time.Time) (string, bool, error) {

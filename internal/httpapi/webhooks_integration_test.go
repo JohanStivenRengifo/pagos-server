@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/domain"
 	"pagos/internal/store"
+	"pagos/internal/testutil"
 	webhookworker "pagos/internal/webhook"
 )
 
@@ -39,7 +40,7 @@ func TestWebhookReplayEndpointUsesTenantScopeAndWritesAuditWithRealStore(t *test
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema)
+	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}

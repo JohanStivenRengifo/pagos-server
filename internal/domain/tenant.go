@@ -44,6 +44,8 @@ type Tenant struct {
 	APIRateWindowSeconds int64
 	IntentTTL            time.Duration
 	GraceWindow          time.Duration
+	RawRetention         time.Duration
+	ParsedRetention      time.Duration
 	EmailProvider        string
 	MailPolicies         []MailSenderPolicy
 	Accounts             []TenantAccount
@@ -54,6 +56,7 @@ type TenantLifecycleUpdate struct {
 	Plan                 *string
 	APIRateLimit         *int
 	APIRateWindowSeconds *int64
+	RawRetentionSeconds  *int64
 }
 
 type VerificationChallenge struct {

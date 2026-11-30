@@ -162,7 +162,7 @@ func TestWithTenantTxSetsLocalContextAndHandlesCommitAndRollback(t *testing.T) {
 	}
 	fixture := seedRLSTenant(t, admin, "transaction")
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
 
 	if err := repo.withTenantTx(ctx, fixture.tenantID, func(tx pgx.Tx) error {
 		var setting string
@@ -227,7 +227,7 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
 
 	tenantA, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "rls-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
@@ -315,7 +315,7 @@ func TestIngestBankMessageDedupeIndexesAreTenantScoped(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
 	tenantA, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "dedupe-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
@@ -378,7 +378,7 @@ func TestValidateRuntimeRoleAcceptsNonBypassRole(t *testing.T) {
 	if err := Migrate(ctx, admin); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	if err := repo.ValidateRuntimeRole(ctx); err != nil {
 		t.Fatalf("ValidateRuntimeRole() error = %v", err)
 	}
@@ -390,7 +390,7 @@ func TestValidateRuntimeRoleRejectsUnsafeRoles(t *testing.T) {
 			ctx := context.Background()
 			admin := openTestPool(t)
 			role, password := createUnsafeLoginRole(t, admin, attribute)
-			repo := &Store{pool: connectLoginRolePool(t, role, password)}
+			repo := &Store{pool: connectLoginRolePool(t, role, password), rawMailCipher: testStoreCipher(t)}
 			err := repo.ValidateRuntimeRole(ctx)
 			if err == nil {
 				t.Fatalf("ValidateRuntimeRole() accepted %s role", attribute)
@@ -467,7 +467,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant schema usage: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries, tenant_silent_state TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries, tenant_silent_state, retention_plans TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant table privileges: %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {

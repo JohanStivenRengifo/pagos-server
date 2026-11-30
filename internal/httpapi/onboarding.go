@@ -15,6 +15,7 @@ type updateTenantLifecycleRequest struct {
 	Plan                 *string              `json:"plan"`
 	APIRateLimit         *int                 `json:"api_rate_limit"`
 	APIRateWindowSeconds *int64               `json:"api_rate_window_seconds"`
+	RawRetentionSeconds  *int64               `json:"raw_retention_seconds"`
 }
 
 type rotateInboundAddressRequest struct {
@@ -50,7 +51,7 @@ func (s *Server) updateTenantLifecycle(w http.ResponseWriter, r *http.Request) {
 	}
 	tenant, err := s.store.UpdateTenantLifecycle(r.Context(), tenantID, domain.TenantLifecycleUpdate{
 		Status: input.Status, Plan: input.Plan, APIRateLimit: input.APIRateLimit,
-		APIRateWindowSeconds: input.APIRateWindowSeconds,
+		APIRateWindowSeconds: input.APIRateWindowSeconds, RawRetentionSeconds: input.RawRetentionSeconds,
 	})
 	if errors.Is(err, store.ErrInvalidInput) {
 		writeError(w, http.StatusBadRequest, "invalid tenant lifecycle or quota")
@@ -154,7 +155,9 @@ func tenantDTO(tenant domain.Tenant) tenantResponse {
 	return tenantResponse{
 		ID: tenant.ID, Status: tenant.Status, RegisteredEmail: tenant.RegisteredEmail,
 		AccountSuffix: tenant.AccountSuffix, Plan: tenant.Plan, APIRateLimit: tenant.APIRateLimit,
-		APIRateWindowSeconds: tenant.APIRateWindowSeconds,
-		OutlookWarning:       strings.EqualFold(tenant.EmailProvider, "OUTLOOK"),
+		APIRateWindowSeconds:   tenant.APIRateWindowSeconds,
+		RawRetentionSeconds:    int64(tenant.RawRetention / time.Second),
+		ParsedRetentionSeconds: int64(tenant.ParsedRetention / time.Second),
+		OutlookWarning:         strings.EqualFold(tenant.EmailProvider, "OUTLOOK"),
 	}
 }

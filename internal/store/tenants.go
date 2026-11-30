@@ -27,7 +27,8 @@ const (
 
 const tenantColumns = `
 	id, status, registered_email, account_suffix, plan, api_rate_limit, api_rate_window_seconds,
-	intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies`
+	intent_ttl_seconds, grace_window_seconds, raw_retention_seconds, parsed_retention_seconds,
+	email_provider, mail_policies`
 
 const tenantAccountColumns = `
 	id, tenant_id, bank, acct_last4, account_key, verified, verified_at`
@@ -100,6 +101,7 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 		return CreatedTenant{}, err
 	}
 	var tenant Tenant
+	var rawRetentionSeconds, parsedRetentionSeconds int64
 	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO tenants
@@ -111,7 +113,7 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 			ttlSeconds, graceSeconds, provider, policyJSON,
 		).Scan(&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 			&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
-			&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
+			&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			return err
 		}
 		var account TenantAccount
@@ -147,6 +149,8 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	tenant.RawRetention = time.Duration(rawRetentionSeconds) * time.Second
+	tenant.ParsedRetention = time.Duration(parsedRetentionSeconds) * time.Second
 	return CreatedTenant{
 		Tenant:         tenant,
 		InboundAddress: "t_" + inboundToken + "@" + domainName,
@@ -171,18 +175,19 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 		return Tenant{}, false, err
 	}
 	var tenant Tenant
-	var ttlSeconds, graceSeconds int64
+	var ttlSeconds, graceSeconds, rawRetentionSeconds, parsedRetentionSeconds int64
 	err = tx.QueryRow(ctx, `
 		SELECT t.id, t.status, t.registered_email, t.account_suffix, t.plan,
 			t.api_rate_limit, t.api_rate_window_seconds, t.intent_ttl_seconds,
-			t.grace_window_seconds, t.email_provider, t.mail_policies
+			t.grace_window_seconds, t.raw_retention_seconds, t.parsed_retention_seconds,
+			t.email_provider, t.mail_policies
 		FROM tenants t
 		JOIN inbound_addresses a ON a.tenant_id=t.id
 		WHERE a.token_hash=$1 AND t.inbound_domain=$2 AND t.status <> 'DELETED'
 		  AND (a.revoked_at IS NULL OR a.revoked_at > now())`, hash[:], address[at+1:]).Scan(
 		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
-		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
+		&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, false, nil
@@ -195,6 +200,8 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	tenant.RawRetention = time.Duration(rawRetentionSeconds) * time.Second
+	tenant.ParsedRetention = time.Duration(parsedRetentionSeconds) * time.Second
 	if err := s.loadTenantAccounts(ctx, &tenant); err != nil {
 		return Tenant{}, false, err
 	}
@@ -293,16 +300,18 @@ func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant
 
 func scanTenant(row pgx.Row) (Tenant, error) {
 	var tenant Tenant
-	var ttlSeconds, graceSeconds int64
+	var ttlSeconds, graceSeconds, rawRetentionSeconds, parsedRetentionSeconds int64
 	if err := row.Scan(
 		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
-		&graceSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
+		&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
 	); err != nil {
 		return Tenant{}, err
 	}
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
+	tenant.RawRetention = time.Duration(rawRetentionSeconds) * time.Second
+	tenant.ParsedRetention = time.Duration(parsedRetentionSeconds) * time.Second
 	return tenant, nil
 }
 

@@ -43,9 +43,19 @@ $env:WEBHOOK_REQUEST_TIMEOUT = '10s'
 $env:SILENT_TENANT_HOURS = '24'
 $env:SILENT_TENANT_PARSE_FAILURE_PERCENT = '20'
 $env:SILENT_TENANT_POLL_INTERVAL = '5m'
+$env:RAW_MAIL_KEY = '<clave-de-exactamente-32-bytes>'
+$env:RAW_MAIL_KEY_VERSION = 'v1'
+$env:RAW_MAIL_PREVIOUS_KEYS = '{}'
+$env:RETENTION_POLL_INTERVAL = '1h'
 ```
 
 El rango de verificación está en centavos, es inclusivo y debe ser positivo. El desafío dura 15 minutos.
+
+`RAW_MAIL_KEY` es obligatoria y debe contener exactamente 32 bytes; no se recortan
+espacios. Entrégala desde un gestor de secretos. Para rotar, cambia
+`RAW_MAIL_KEY` y `RAW_MAIL_KEY_VERSION`, y conserva las versiones anteriores en
+`RAW_MAIL_PREVIOUS_KEYS` como JSON `{"v1":"<base64 de 32 bytes>"}` hasta que el
+job termine. Las claves y el correo plano nunca se registran en logs.
 
 Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente.
 
@@ -124,17 +134,18 @@ Content-Type: application/json
 - `GET /v1/webhook-events?status=DEAD_LETTER`
 - `GET /v1/webhook-events/{id}`
 - `POST /v1/webhook-events/{id}/replay`
+- `DELETE /v1/payers/{payer_id}` (scope `admin`, rol `OWNER|ADMIN` o key bootstrap)
 
 Administración:
 
 - `PUT /v1/admin/tenants/{id}/mail-policy`
 - `PUT /v1/admin/tenants/{id}/account`
-- `PATCH /v1/admin/tenants/{id}` (`status`, `plan`, `api_rate_limit`, `api_rate_window_seconds`)
+- `PATCH /v1/admin/tenants/{id}` (`status`, `plan`, `api_rate_limit`, `api_rate_window_seconds`, `raw_retention_seconds`)
 - `POST /v1/admin/tenants/{id}/inbound-address/rotate` (`overlap_seconds`, 0 por defecto)
 - `GET /v1/admin/mail-metrics`
 - `GET /v1/admin/silent-tenants`
 
-Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa. No hay endpoint público para aprobar revisiones.
+Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa mientras no haya vencido. No hay endpoint público para aprobar revisiones.
 
 ## Identidad, scopes y API keys
 
@@ -231,6 +242,41 @@ tenant vuelve a degradarse se abre uno nuevo con otro `event_id`.
 umbrales vigentes y los contadores persistidos `evaluations`, `incidents_opened`,
 `recoveries`, `silent_tenants` y `last_evaluated_at`.
 
+## Retención cifrada y borrado de pagador
+
+El correo crudo se cifra con AES-256-GCM usando un nonce nuevo de 96 bits por
+mensaje. `raw_message` guarda ciphertext y tag; `raw_key_version` y `raw_nonce`
+permiten descifrar y rotar sin ambigüedad. La versión también se autentica como
+associated data. Al arrancar, cualquier evidencia legacy se cifra antes de abrir
+los listeners.
+
+El TTL crudo por defecto es 30 días y se ajusta por tenant con
+`raw_retention_seconds`. El job de `cmd/server` rota claves pendientes, purga crudo
+vencido y anonimiza campos parseados vencidos inmediatamente y después cada
+`RETENTION_POLL_INTERVAL`. Los lotes son acotados, transaccionales por tenant,
+idempotentes y se cancelan durante el apagado graceful. La purga cruda conserva
+importes, estados, hashes, referencias y auditoría.
+
+Los campos parseados siguen el plan: `FREE` 30 días, `PRO` 90 días y `ENTERPRISE`
+365 días; un plan sin entrada usa 30 días. Después se anonimizan nombre, llave,
+remitente, destinatarios y Message-ID. La fila mínima y el pseudónimo `payer_id`
+se conservan para dedupe, auditoría e idempotencia.
+
+Para borrar a un pagador identificado por su llave, usa el `payer_id` devuelto en
+los mensajes:
+
+```http
+DELETE /v1/payers/<payer_id>
+Authorization: Bearer <TENANT_API_KEY_ADMIN>
+```
+
+La respuesta indica `deleted_messages` y `raw_bytes`; una segunda solicitud es
+idempotente. El crudo y los campos parseados identificables se eliminan en la
+misma transacción y se audita `payer.delete` sin datos personales. Los mensajes
+sin llave de pagador no tienen un `payer_id` estable y se eliminan por TTL o
+revisión manual. Los backups deben aplicar la misma retención. El diseño completo
+está en `docs/decisions/0002-raw-mail-encryption.md`.
+
 ## Configurar Gmail
 
 1. Crea el tenant y copia su `inbound_address`.
@@ -291,6 +337,5 @@ go test ./...
 ## Pendientes antes de producción
 
 - Probar `bancolombia/1` con una muestra real redactada de la plantilla del banco. El parser es conservador y no reconoce formatos no etiquetados.
-- Definir e implementar retención/eliminación de correos originales. Esta versión no borra correos automáticamente.
 - Terminar TLS en un proxy inverso para HTTP y configurar MX/PTR/firewall para SMTP.
 - Añadir el flujo de resolución manual de revisiones.

@@ -230,7 +230,7 @@ func TestSuspensionDuringSendDefersAggregateAndReconciliationRepairsIt(t *testin
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant := createWebhookTestTenant(t, repo, "inflight-suspension@example.com")
 	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
 		TenantID: tenant.ID, URL: "https://example.com/webhook", Secret: "01234567890123456789012345678901",
@@ -287,7 +287,7 @@ func TestFailedSendDuringSuspensionReconcilesPendingAggregate(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant := createWebhookTestTenant(t, repo, "failed-inflight@example.com")
 	if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
 		TenantID: tenant.ID, URL: "https://example.com/webhook", Secret: "01234567890123456789012345678901",
@@ -394,7 +394,7 @@ func TestConcurrentReconciliationsSerializeOneMultiEndpointEvent(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant := createWebhookTestTenant(t, repo, "concurrent-reconcile@example.com")
 	for _, target := range []string{"https://example.com/one", "https://example.com/two"} {
 		if _, err := repo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{

@@ -15,6 +15,7 @@ import (
 	"pagos/internal/domain"
 	"pagos/internal/httpapi"
 	"pagos/internal/inbound"
+	"pagos/internal/retention"
 	"pagos/internal/silent"
 	"pagos/internal/store"
 	webhookworker "pagos/internal/webhook"
@@ -36,7 +37,16 @@ func run(ctx context.Context, cfg config.Config) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	repo, err := store.New(ctx, cfg.DatabaseURL)
+	keys := make(map[string][]byte, len(cfg.RawMailPreviousKeys)+1)
+	keys[cfg.RawMailKeyVersion] = cfg.RawMailKey
+	for version, key := range cfg.RawMailPreviousKeys {
+		keys[version] = key
+	}
+	cipher, err := retention.NewAESGCM(cfg.RawMailKeyVersion, keys)
+	if err != nil {
+		return err
+	}
+	repo, err := store.New(ctx, cfg.DatabaseURL, cipher)
 	if err != nil {
 		return err
 	}
@@ -45,7 +55,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
-	errCh := make(chan error, 4)
+	errCh := make(chan error, 5)
 	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{
 		RetryPolicy:  domain.RetryPolicy{MaxAttempts: cfg.WebhookMaxAttempts, InitialBackoff: cfg.WebhookRetryBase, MaxBackoff: cfg.WebhookRetryMax},
 		PollInterval: cfg.WebhookPollInterval,
@@ -98,6 +108,30 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 	}()
 
+	retentionJob, err := retention.NewJob(repo, retention.Config{
+		PollInterval: cfg.RetentionPollInterval,
+		BatchSize:    100,
+		TenantLimit:  100,
+	})
+	if err != nil {
+		cancelDetector()
+		return err
+	}
+	retentionCtx, cancelRetention := context.WithCancel(ctx)
+	retentionDone := make(chan struct{})
+	defer func() {
+		cancelRetention()
+		if err := waitForWorker(retentionDone, 5*time.Second); err != nil {
+			log.Printf("raw-mail retention job did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(retentionDone)
+		if err := retentionJob.Run(retentionCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
+
 	service := inbound.NewServiceWithResolver(repo)
 	smtpServer := smtp.NewServer(inbound.NewBackendWithContext(ctx, tenantResolver{repo: repo}, service))
 	smtpServer.Addr = cfg.SMTPAddr
@@ -125,11 +159,13 @@ func run(ctx context.Context, cfg config.Config) error {
 	case <-ctx.Done():
 		cancelWorker()
 		cancelDetector()
+		cancelRetention()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
 	case err := <-errCh:
 		cancelWorker()
 		cancelDetector()
+		cancelRetention()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err
 	}

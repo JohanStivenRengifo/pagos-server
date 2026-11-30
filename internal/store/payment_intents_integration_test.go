@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pagos/internal/testutil"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -24,7 +26,7 @@ func newTestStore(t *testing.T) *Store {
 		SET evaluations=0, incidents_opened=0, recoveries=0, silent_tenants=0, last_evaluated_at=NULL`); err != nil {
 		t.Fatalf("reset silent tenant metrics: %v", err)
 	}
-	return &Store{pool: pool}
+	return &Store{pool: pool, rawMailCipher: testutil.RawMailCipher(t)}
 }
 
 func TestCreateTenantStoresOnlySecretHashes(t *testing.T) {

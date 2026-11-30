@@ -255,8 +255,8 @@ func TestSilentTenantIDsPagesActiveTenantsWithoutTenantScopedInboundReads(t *tes
 	}
 	first := seedRLSTenant(t, admin, "paging-first")
 	second := seedRLSTenant(t, admin, "paging-second")
-	withoutHistory := createWebhookTestTenant(t, &Store{pool: admin}, "paging-no-history@example.com")
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	withoutHistory := createWebhookTestTenant(t, &Store{pool: admin, rawMailCipher: testStoreCipher(t)}, "paging-no-history@example.com")
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 
 	page, err := repo.SilentTenantIDs(ctx, "", 2)
 	if err != nil || len(page) != 2 {

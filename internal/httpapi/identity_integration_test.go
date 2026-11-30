@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/store"
+	"pagos/internal/testutil"
 )
 
 func TestHTTPIdentityLifecycleWithRealStore(t *testing.T) {
@@ -37,7 +38,7 @@ func TestHTTPIdentityLifecycleWithRealStore(t *testing.T) {
 		separator = "&"
 	}
 	testURL := databaseURL + separator + "search_path=" + schema
-	repo, err := store.New(ctx, testURL)
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
 	if err != nil {
 		t.Fatal(err)
 	}

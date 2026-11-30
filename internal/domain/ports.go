@@ -84,5 +84,6 @@ type Repository interface {
 	IdentityRepository
 	AuditRepository
 	WebhookRepository
+	RetentionRepository
 	Ping(ctx context.Context) error
 }

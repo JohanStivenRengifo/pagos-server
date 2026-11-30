@@ -45,16 +45,18 @@ type createPaymentIntentRequest struct {
 }
 
 type tenantResponse struct {
-	ID                   string              `json:"id"`
-	Status               domain.TenantStatus `json:"status"`
-	RegisteredEmail      string              `json:"registered_email"`
-	AccountSuffix        string              `json:"account_suffix"`
-	Plan                 string              `json:"plan"`
-	APIRateLimit         int                 `json:"api_rate_limit"`
-	APIRateWindowSeconds int64               `json:"api_rate_window_seconds"`
-	InboundAddress       string              `json:"inbound_address,omitempty"`
-	APIKey               string              `json:"api_key,omitempty"`
-	OutlookWarning       bool                `json:"outlook_warning"`
+	ID                     string              `json:"id"`
+	Status                 domain.TenantStatus `json:"status"`
+	RegisteredEmail        string              `json:"registered_email"`
+	AccountSuffix          string              `json:"account_suffix"`
+	Plan                   string              `json:"plan"`
+	APIRateLimit           int                 `json:"api_rate_limit"`
+	APIRateWindowSeconds   int64               `json:"api_rate_window_seconds"`
+	RawRetentionSeconds    int64               `json:"raw_retention_seconds,omitempty"`
+	ParsedRetentionSeconds int64               `json:"parsed_retention_seconds,omitempty"`
+	InboundAddress         string              `json:"inbound_address,omitempty"`
+	APIKey                 string              `json:"api_key,omitempty"`
+	OutlookWarning         bool                `json:"outlook_warning"`
 }
 
 type paymentIntentResponse struct {
@@ -83,6 +85,7 @@ type inboundMessageResponse struct {
 	AccountSuffix          string     `json:"account_suffix,omitempty"`
 	PayerName              string     `json:"payer_name,omitempty"`
 	AccountKey             string     `json:"account_key,omitempty"`
+	PayerID                string     `json:"payer_id,omitempty"`
 	Classification         string     `json:"classification,omitempty"`
 	ParserVersion          string     `json:"parser_version,omitempty"`
 	Status                 string     `json:"status"`
@@ -136,8 +139,9 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, tenantResponse{
 		ID: created.ID, Status: created.Status, RegisteredEmail: created.RegisteredEmail,
 		AccountSuffix: created.AccountSuffix, Plan: created.Plan, APIRateLimit: created.APIRateLimit,
-		APIRateWindowSeconds: created.APIRateWindowSeconds, InboundAddress: created.InboundAddress,
-		APIKey: created.APIKey, OutlookWarning: strings.EqualFold(created.EmailProvider, "OUTLOOK"),
+		APIRateWindowSeconds: created.APIRateWindowSeconds,
+		RawRetentionSeconds:  int64(created.RawRetention / time.Second), ParsedRetentionSeconds: int64(created.ParsedRetention / time.Second),
+		InboundAddress: created.InboundAddress, APIKey: created.APIKey, OutlookWarning: strings.EqualFold(created.EmailProvider, "OUTLOOK"),
 	})
 }
 
@@ -467,6 +471,7 @@ func inboundMessageDTO(message domain.InboundMessage) inboundMessageResponse {
 		AccountSuffix:          message.AccountSuffix,
 		PayerName:              message.PayerName,
 		AccountKey:             message.AccountKey,
+		PayerID:                message.PayerID,
 		Classification:         message.Classification,
 		ParserVersion:          message.ParserVersion,
 		Status:                 message.Status,

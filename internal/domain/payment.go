@@ -93,11 +93,14 @@ type InboundMessage struct {
 	AccountSuffix          string
 	AccountKey             string
 	PayerName              string
+	PayerID                string
 	Classification         string
 	ParserVersion          string
 	Status                 string
 	Reason                 string
 	RawMessage             []byte
+	RawKeyVersion          string
+	RawNonce               []byte
 	ReceivedAt             time.Time
 	MatchedPaymentIntentID string
 }

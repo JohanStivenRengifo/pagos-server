@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,10 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("SILENT_TENANT_HOURS", "")
 	t.Setenv("SILENT_TENANT_PARSE_FAILURE_PERCENT", "")
 	t.Setenv("SILENT_TENANT_POLL_INTERVAL", "")
+	t.Setenv("RAW_MAIL_KEY", strings.Repeat("k", 32))
+	t.Setenv("RAW_MAIL_KEY_VERSION", "")
+	t.Setenv("RAW_MAIL_PREVIOUS_KEYS", "")
+	t.Setenv("RETENTION_POLL_INTERVAL", "")
 }
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
@@ -155,6 +160,62 @@ func TestLoadRejectsInvalidSilentTenantConfiguration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadConfiguresRawMailEncryptionAndRetention(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if string(cfg.RawMailKey) != strings.Repeat("k", 32) || cfg.RawMailKeyVersion != "v1" || cfg.RetentionPollInterval != time.Hour {
+		t.Fatalf("raw mail defaults = key length %d, version %q, poll %s", len(cfg.RawMailKey), cfg.RawMailKeyVersion, cfg.RetentionPollInterval)
+	}
+
+	oldKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
+	t.Setenv("RAW_MAIL_KEY_VERSION", "v2")
+	t.Setenv("RAW_MAIL_PREVIOUS_KEYS", `{"v1":"`+oldKey+`"}`)
+	t.Setenv("RETENTION_POLL_INTERVAL", "15m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("configured Load() error = %v", err)
+	}
+	if cfg.RawMailKeyVersion != "v2" || string(cfg.RawMailPreviousKeys["v1"]) != strings.Repeat("o", 32) || cfg.RetentionPollInterval != 15*time.Minute {
+		t.Fatalf("configured raw mail policy = version %q, previous versions %d, poll %s", cfg.RawMailKeyVersion, len(cfg.RawMailPreviousKeys), cfg.RetentionPollInterval)
+	}
+}
+
+func TestLoadRejectsInvalidRawMailConfiguration(t *testing.T) {
+	for _, value := range []string{"", strings.Repeat("k", 31), strings.Repeat("k", 33)} {
+		t.Run("key-length-"+string(rune('a'+len(value))), func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("RAW_MAIL_KEY", value)
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() accepted a raw-mail key that is not exactly 32 bytes")
+			}
+		})
+	}
+	for name, value := range map[string]string{
+		"malformed JSON":        `not-json`,
+		"invalid base64":        `{"v1":"%%%"}`,
+		"wrong previous length": `{"v1":"` + base64.StdEncoding.EncodeToString([]byte("short")) + `"}`,
+		"active duplicated":     `{"v1":"` + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32))) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("RAW_MAIL_PREVIOUS_KEYS", value)
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() accepted invalid previous raw-mail keys")
+			}
+		})
+	}
+	t.Run("poll interval", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("RETENTION_POLL_INTERVAL", "0s")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() accepted a non-positive retention poll interval")
+		}
+	})
 }
 
 func TestLoadRequiresDatabaseURL(t *testing.T) {

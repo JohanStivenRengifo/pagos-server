@@ -384,7 +384,7 @@ func TestSuspendedTenantPausesOutboxReadsUntilReactivated(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
 	tenant := createOnboardingTenant(t, repo, "paused-webhook@example.com")
 	resolved, ok, err := repo.TenantByInboundAddress(ctx, tenant.InboundAddress)
 	if err != nil || !ok || resolved.ID != tenant.ID || len(resolved.Accounts) != 1 {

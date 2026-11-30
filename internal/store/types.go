@@ -26,6 +26,7 @@ var (
 	ErrWebhookNotDeadLetter        = domain.ErrWebhookNotDeadLetter
 	ErrWebhookDeliveryNotFound     = domain.ErrWebhookDeliveryNotFound
 	ErrWebhookAggregateDeferred    = domain.ErrWebhookAggregateDeferred
+	ErrRawMailCipherUnavailable    = errors.New("raw-mail cipher is not configured")
 )
 
 const MaxReviewStorageBytes int64 = 64 << 20
@@ -62,3 +63,4 @@ type CreatedWebhookEndpoint = domain.CreatedWebhookEndpoint
 type NewWebhookEndpoint = domain.NewWebhookEndpoint
 type ClaimedWebhookDelivery = domain.ClaimedWebhookDelivery
 type WebhookDeliveryResult = domain.WebhookDeliveryResult
+type PayerDeletionResult = domain.PayerDeletionResult

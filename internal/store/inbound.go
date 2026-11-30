@@ -16,14 +16,14 @@ import (
 const inboundMessageColumns = `
 	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
-	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''),
-	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), raw_message, received_at,
-	coalesce(matched_payment_intent_id::text, '')`
+	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''), coalesce(payer_id, ''),
+	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), raw_message,
+	coalesce(raw_key_version, ''), raw_nonce, received_at, coalesce(matched_payment_intent_id::text, '')`
 
 const inboundMessageSummaryColumns = `
 	id, tenant_id, source, coalesce(message_id, ''), coalesce(dkim_domain, ''), body_hash,
 	signed_headers, coalesce(from_address, ''), to_addresses, message_date, amount_cents,
-	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''),
+	coalesce(account_suffix, ''), coalesce(payer_name, ''), coalesce(account_key, ''), coalesce(payer_id, ''),
 	coalesce(classification, ''), coalesce(parser_version, ''), status, coalesce(reason, ''), received_at,
 	coalesce(matched_payment_intent_id::text, '')`
 
@@ -34,8 +34,16 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 	if input.Payment.AmountCents <= 0 || input.Payment.Date.IsZero() || len(input.Payment.AccountSuffix) != 4 {
 		return IngestResult{}, errors.New("invalid parsed payment")
 	}
+	encryptedRaw, err := s.encryptRawMail(input.Raw)
+	if err != nil {
+		return IngestResult{}, err
+	}
+	var payerID any
+	if input.Payment.AccountKey != "" {
+		payerID = payerPseudonym(input.TenantID, input.Payment.AccountKey)
+	}
 	var result IngestResult
-	err := s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
+	err = s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
 		now := time.Now().UTC()
 		var tenantStatus domain.TenantStatus
 		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&tenantStatus); err != nil {
@@ -60,15 +68,16 @@ func (s *Store) IngestBankMessage(ctx context.Context, input BankMessage) (Inges
 			INSERT INTO inbound_messages
 				(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
 				 from_address, to_addresses, message_date, amount_cents, account_suffix,
-				 payer_name, account_key, classification, parser_version, status, reason, raw_message)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+				 payer_name, account_key, payer_id, classification, parser_version, status, reason,
+				 raw_message, raw_key_version, raw_nonce)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 			ON CONFLICT DO NOTHING
 			RETURNING id`,
 			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
 			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses), input.Payment.Date,
 			input.Payment.AmountCents, input.Payment.AccountSuffix, input.Payment.PayerName,
-			input.Payment.AccountKey, string(input.Payment.Classification), input.ParserVersion,
-			initialStatus, initialReason, input.Raw,
+			input.Payment.AccountKey, payerID, string(input.Payment.Classification), input.ParserVersion,
+			initialStatus, initialReason, encryptedRaw.Ciphertext, encryptedRaw.KeyVersion, encryptedRaw.Nonce,
 		).Scan(&inboundID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if tenantStatus != domain.TenantActive {
@@ -265,6 +274,14 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 	if input.TenantID == "" || input.Source == "" || len(input.Raw) == 0 || len(input.Raw) > 1<<20 {
 		return errors.New("invalid review message input")
 	}
+	encryptedRaw, err := s.encryptRawMail(input.Raw)
+	if err != nil {
+		return err
+	}
+	var payerID any
+	if input.AccountKey != "" {
+		payerID = payerPseudonym(input.TenantID, input.AccountKey)
+	}
 	var messageID any
 	if input.MessageID != "" {
 		messageID = input.MessageID
@@ -286,15 +303,15 @@ func (s *Store) RecordReview(ctx context.Context, input ReviewMessage) error {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO inbound_messages
 				(tenant_id, source, message_id, body_hash, dkim_domain, signed_headers,
-				 from_address, to_addresses, payer_name, account_key, classification, parser_version,
-				 status, reason, raw_message)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+				 from_address, to_addresses, payer_name, account_key, payer_id, classification, parser_version,
+				 status, reason, raw_message, raw_key_version, raw_nonce, raw_quota_bytes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 			ON CONFLICT DO NOTHING
 			RETURNING id`,
 			input.TenantID, input.Source, messageID, input.BodyHash[:], input.DKIMDomain,
 			nonNilStrings(input.SignedHeaders), input.FromAddress, nonNilStrings(input.ToAddresses),
-			input.PayerName, input.AccountKey, input.Classification, input.ParserVersion,
-			storedStatus, input.Reason, input.Raw,
+			input.PayerName, input.AccountKey, payerID, input.Classification, input.ParserVersion,
+			storedStatus, input.Reason, encryptedRaw.Ciphertext, encryptedRaw.KeyVersion, encryptedRaw.Nonce, len(input.Raw),
 		).Scan(&inboundID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -436,6 +453,21 @@ func (s *Store) GetInboundMessage(ctx context.Context, tenantID, id string) (Inb
 	if err != nil {
 		return InboundMessage{}, false, err
 	}
+	if message.RawMessage != nil {
+		if message.RawKeyVersion == "" {
+			return InboundMessage{}, false, domain.ErrRawMailNotEncrypted
+		}
+		if s.rawMailCipher == nil {
+			return InboundMessage{}, false, ErrRawMailCipherUnavailable
+		}
+		plaintext, err := s.rawMailCipher.Decrypt(domain.RawMailCiphertext{
+			KeyVersion: message.RawKeyVersion, Nonce: message.RawNonce, Ciphertext: message.RawMessage,
+		})
+		if err != nil {
+			return InboundMessage{}, false, err
+		}
+		message.RawMessage = plaintext
+	}
 	return message, found, nil
 }
 
@@ -453,6 +485,13 @@ func nonNilStrings(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+func (s *Store) encryptRawMail(raw []byte) (domain.RawMailCiphertext, error) {
+	if s.rawMailCipher == nil {
+		return domain.RawMailCiphertext{}, ErrRawMailCipherUnavailable
+	}
+	return s.rawMailCipher.Encrypt(raw)
 }
 
 func scanInboundMessage(row pgx.Row, includeRaw bool) (InboundMessage, error) {
@@ -473,13 +512,14 @@ func scanInboundMessage(row pgx.Row, includeRaw bool) (InboundMessage, error) {
 		&message.AccountSuffix,
 		&message.PayerName,
 		&message.AccountKey,
+		&message.PayerID,
 		&message.Classification,
 		&message.ParserVersion,
 		&message.Status,
 		&message.Reason,
 	}
 	if includeRaw {
-		destinations = append(destinations, &message.RawMessage)
+		destinations = append(destinations, &message.RawMessage, &message.RawKeyVersion, &message.RawNonce)
 	}
 	destinations = append(destinations, &message.ReceivedAt, &message.MatchedPaymentIntentID)
 	err := row.Scan(destinations...)

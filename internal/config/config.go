@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -26,6 +28,10 @@ type Config struct {
 	SilentTenantHours               int64
 	SilentTenantParseFailurePercent float64
 	SilentTenantPollInterval        time.Duration
+	RawMailKey                      []byte
+	RawMailKeyVersion               string
+	RawMailPreviousKeys             map[string][]byte
+	RetentionPollInterval           time.Duration
 }
 
 func Load() (Config, error) {
@@ -45,6 +51,9 @@ func Load() (Config, error) {
 		SilentTenantHours:               24,
 		SilentTenantParseFailurePercent: 20,
 		SilentTenantPollInterval:        5 * time.Minute,
+		RawMailKeyVersion:               "v1",
+		RawMailPreviousKeys:             make(map[string][]byte),
+		RetentionPollInterval:           time.Hour,
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
@@ -107,6 +116,37 @@ func Load() (Config, error) {
 	if cfg.SilentTenantPollInterval <= 0 {
 		return Config{}, errors.New("SILENT_TENANT_POLL_INTERVAL must be positive")
 	}
+
+	cfg.RawMailKey = []byte(os.Getenv("RAW_MAIL_KEY"))
+	if len(cfg.RawMailKey) != 32 {
+		return Config{}, errors.New("RAW_MAIL_KEY must contain exactly 32 bytes")
+	}
+	cfg.RawMailKeyVersion = envOrDefault("RAW_MAIL_KEY_VERSION", "v1")
+	if !validRawMailKeyVersion(cfg.RawMailKeyVersion) {
+		return Config{}, errors.New("RAW_MAIL_KEY_VERSION must contain 1-64 letters, digits, hyphens or underscores")
+	}
+	if encoded := strings.TrimSpace(os.Getenv("RAW_MAIL_PREVIOUS_KEYS")); encoded != "" {
+		var previous map[string]string
+		if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
+			return Config{}, fmt.Errorf("RAW_MAIL_PREVIOUS_KEYS must be a JSON object: %w", err)
+		}
+		for version, value := range previous {
+			if !validRawMailKeyVersion(version) || version == cfg.RawMailKeyVersion {
+				return Config{}, errors.New("RAW_MAIL_PREVIOUS_KEYS contains an invalid or duplicate key version")
+			}
+			key, err := base64.StdEncoding.DecodeString(value)
+			if err != nil || len(key) != 32 {
+				return Config{}, fmt.Errorf("RAW_MAIL_PREVIOUS_KEYS version %q must be base64-encoded 32 bytes", version)
+			}
+			cfg.RawMailPreviousKeys[version] = key
+		}
+	}
+	if cfg.RetentionPollInterval, err = envDuration("RETENTION_POLL_INTERVAL", cfg.RetentionPollInterval); err != nil {
+		return Config{}, err
+	}
+	if cfg.RetentionPollInterval <= 0 {
+		return Config{}, errors.New("RETENTION_POLL_INTERVAL must be positive")
+	}
 	return cfg, nil
 }
 
@@ -151,4 +191,16 @@ func envOrDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func validRawMailKeyVersion(version string) bool {
+	if len(version) < 1 || len(version) > 64 {
+		return false
+	}
+	for _, r := range version {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }

@@ -6,13 +6,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"pagos/internal/domain"
 )
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool          *pgxpool.Pool
+	rawMailCipher domain.RawMailCipher
 }
 
-func New(ctx context.Context, databaseURL string) (*Store, error) {
+func New(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCipher) (*Store, error) {
+	if rawMailCipher == nil || rawMailCipher.ActiveKeyVersion() == "" {
+		return nil, fmt.Errorf("raw-mail cipher is required")
+	}
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database URL: %w", err)
@@ -37,7 +42,12 @@ func New(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool}, nil
+	store := &Store{pool: pool, rawMailCipher: rawMailCipher}
+	if err := store.encryptLegacyRawMail(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("encrypt legacy raw mail: %w", err)
+	}
+	return store, nil
 }
 
 func (s *Store) Ping(ctx context.Context) error {

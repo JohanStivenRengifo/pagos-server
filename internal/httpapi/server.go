@@ -41,6 +41,7 @@ type APIStore interface {
 	ListWebhookEvents(ctx context.Context, tenantID, status string, limit int) ([]domain.WebhookEvent, error)
 	GetWebhookEvent(ctx context.Context, tenantID, eventID string) (domain.WebhookEvent, bool, error)
 	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)
+	DeletePayerData(ctx context.Context, tenantID, payerID string) (domain.PayerDeletionResult, error)
 }
 
 type SilentTenantMetricsSource interface {
@@ -109,6 +110,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/memberships", s.tenantAdminOnly(s.createMembership))
 	mux.HandleFunc("GET /v1/memberships", s.tenantAdminOnly(s.listMemberships))
 	mux.HandleFunc("GET /v1/audit", s.tenantAdminOnly(s.listAudit))
+	mux.HandleFunc("DELETE /v1/payers/{payer_id}", s.tenantAdminOnly(s.deletePayer))
 	mux.HandleFunc("POST /v1/webhooks", s.tenantScope(domain.ScopeWebhooksManage, s.createWebhook))
 	mux.HandleFunc("GET /v1/webhooks", s.tenantScope(domain.ScopeWebhooksManage, s.listWebhooks))
 	mux.HandleFunc("GET /v1/webhooks/{id}", s.tenantScope(domain.ScopeWebhooksManage, s.getWebhook))

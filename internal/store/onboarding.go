@@ -38,7 +38,7 @@ func (s *Store) ListTenantAccounts(ctx context.Context, tenantID string) ([]Tena
 }
 
 func (s *Store) UpdateTenantLifecycle(ctx context.Context, tenantID string, input TenantLifecycleUpdate) (Tenant, error) {
-	if input.Status == nil && input.Plan == nil && input.APIRateLimit == nil && input.APIRateWindowSeconds == nil {
+	if input.Status == nil && input.Plan == nil && input.APIRateLimit == nil && input.APIRateWindowSeconds == nil && input.RawRetentionSeconds == nil {
 		return Tenant{}, fmt.Errorf("%w: no tenant fields supplied", ErrInvalidInput)
 	}
 	if input.Status != nil && !input.Status.Valid() {
@@ -62,9 +62,17 @@ func (s *Store) UpdateTenantLifecycle(ctx context.Context, tenantID string, inpu
 	if input.APIRateWindowSeconds != nil && (*input.APIRateWindowSeconds < 1 || *input.APIRateWindowSeconds > 86400) {
 		return Tenant{}, fmt.Errorf("%w: invalid API rate window", ErrInvalidInput)
 	}
-	var planValue any
+	if input.RawRetentionSeconds != nil && (*input.RawRetentionSeconds < 1 || *input.RawRetentionSeconds > 315360000) {
+		return Tenant{}, fmt.Errorf("%w: invalid raw-mail retention", ErrInvalidInput)
+	}
+	var planValue, parsedRetentionValue any
 	if input.Plan != nil {
 		planValue = plan
+		seconds := int64(domain.DefaultParsedDataRetention / time.Second)
+		if err := s.pool.QueryRow(ctx, `SELECT parsed_retention_seconds FROM retention_plans WHERE plan=$1`, plan).Scan(&seconds); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return Tenant{}, err
+		}
+		parsedRetentionValue = seconds
 	}
 	var tenant Tenant
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
@@ -82,8 +90,11 @@ func (s *Store) UpdateTenantLifecycle(ctx context.Context, tenantID string, inpu
 			UPDATE tenants
 			SET status=COALESCE($2, status), plan=COALESCE($3, plan),
 				api_rate_limit=COALESCE($4, api_rate_limit),
-				api_rate_window_seconds=COALESCE($5, api_rate_window_seconds)
-			WHERE id=$1`, tenantID, input.Status, planValue, input.APIRateLimit, input.APIRateWindowSeconds); err != nil {
+				api_rate_window_seconds=COALESCE($5, api_rate_window_seconds),
+				parsed_retention_seconds=COALESCE($6, parsed_retention_seconds),
+				raw_retention_seconds=COALESCE($7, raw_retention_seconds)
+			WHERE id=$1`, tenantID, input.Status, planValue, input.APIRateLimit, input.APIRateWindowSeconds,
+			parsedRetentionValue, input.RawRetentionSeconds); err != nil {
 			return err
 		}
 		var err error
@@ -97,6 +108,10 @@ func (s *Store) UpdateTenantLifecycle(ctx context.Context, tenantID string, inpu
 		}
 		if input.Plan != nil {
 			diff["plan"] = plan
+			diff["parsed_retention_seconds"] = int64(tenant.ParsedRetention / time.Second)
+		}
+		if input.RawRetentionSeconds != nil {
+			diff["raw_retention_seconds"] = *input.RawRetentionSeconds
 		}
 		if input.APIRateLimit != nil {
 			diff["api_rate_limit"] = *input.APIRateLimit
