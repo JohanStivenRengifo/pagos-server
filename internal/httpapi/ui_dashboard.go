@@ -1,7 +1,7 @@
 package httpapi
 
 import (
-	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -60,25 +60,12 @@ func (s *Server) parseFormOr400(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, session ui.Session) bool {
 	token := firstNonEmpty(r.FormValue("csrf_token"), r.FormValue("_csrf"), r.FormValue("csrf"))
-	if subtleCompare(token, session.CSRFToken) {
+	if subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) == 1 {
 		return true
 	}
 	w.WriteHeader(http.StatusForbidden)
 	s.renderPage(w, "Forbidden", "homeContent", pageData{Title: "Forbidden", Session: &session, CSRFToken: session.CSRFToken, Error: "Invalid or missing CSRF token"})
 	return false
-}
-
-// subtleCompare added via crypto/subtle in ui.go? Use local.
-func subtleCompare(a, b string) bool {
-	// avoid import cycle; use bytes
-	if len(a) != len(b) {
-		return false
-	}
-	var diff byte
-	for i := 0; i < len(a); i++ {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
 }
 
 // --- Intents ---
@@ -298,6 +285,10 @@ func (s *Server) onboardingAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch strings.TrimSpace(r.FormValue("action")) {
 	case "verify_account":
+		if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+			s.uiForbidden(w)
+			return
+		}
 		accountID := strings.TrimSpace(r.FormValue("account_id"))
 		_, err := s.store.CreateAccountVerificationChallenge(r.Context(), session.TenantID, accountID, s.verificationMinCents, s.verificationMaxCents)
 		if err != nil {
@@ -349,11 +340,17 @@ func (s *Server) keysAction(w http.ResponseWriter, r *http.Request) {
 	switch strings.TrimSpace(r.FormValue("action")) {
 	case "create":
 		name := strings.TrimSpace(r.FormValue("name"))
-		scopes := []domain.Scope{domain.ScopeIntentsRead}
+		scopes := []domain.Scope{}
 		if v := strings.TrimSpace(r.FormValue("scopes")); v != "" {
 			for _, part := range strings.Split(v, ",") {
-				scopes = append(scopes, domain.Scope(strings.TrimSpace(part)))
+				part = strings.TrimSpace(part)
+				if part != "" {
+					scopes = append(scopes, domain.Scope(part))
+				}
 			}
+		}
+		if len(scopes) == 0 {
+			scopes = []domain.Scope{domain.ScopeIntentsRead}
 		}
 		created, err := s.store.CreateAPIKey(r.Context(), domain.NewAPIKey{TenantID: session.TenantID, Name: name, Scopes: scopes, CreatedByUserID: session.UserID})
 		if err != nil {
@@ -459,6 +456,3 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request) {
 	data := pageData{Title: "Audit", Session: &session, CSRFToken: session.CSRFToken, Audit: entries}
 	s.renderPage(w, "Audit", "auditContent", data)
 }
-
-// ensure context import used
-var _ = context.Background
