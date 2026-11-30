@@ -48,27 +48,102 @@ nunca devuelven secretos ni hashes de keys.
 
 ## Rol PostgreSQL y migraciones
 
-El proceso debe usar un rol `NOSUPERUSER NOBYPASSRLS`. RLS está forzado incluso
-cuando ese rol es propietario de las tablas. Antes de desplegar, conectado con el
-rol de ejecución, comprueba:
+Producción usa dos roles distintos:
+
+- `pagos_migration_owner`: propietario del esquema y de las tablas. Solo lo usa
+  el flujo de migración y backfill al arrancar.
+- `pagos_runtime`: rol DML sin propiedad de tablas. No puede cambiar RLS,
+  desactivar triggers, crear roles o crear bases de datos.
+
+El servidor aplica migraciones y backfill con `MIGRATION_DATABASE_URL`, cierra ese
+pool, abre `DATABASE_URL` sin migraciones y valida el rol de ejecución. Si la
+validación falla, no abre HTTP ni SMTP. Nunca configures la misma credencial en
+las dos variables.
+
+### Crear roles y esquema
+
+Ejecutar como administrador de PostgreSQL, sustituyendo los placeholders por
+secretos entregados por el gestor de credenciales. `CREATE DATABASE` se ejecuta
+fuera de una transacción.
 
 ```sql
-SELECT current_user, rolsuper, rolbypassrls
-FROM pg_roles
-WHERE rolname = current_user;
+CREATE ROLE pagos_migration_owner LOGIN PASSWORD 'replace-migration-secret'
+    NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT;
+CREATE ROLE pagos_runtime LOGIN PASSWORD 'replace-runtime-secret'
+    NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT;
+
+CREATE DATABASE pagos OWNER pagos_migration_owner;
+\connect pagos
+
+ALTER SCHEMA public OWNER TO pagos_migration_owner;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ```
 
-La configuración más simple es usar el mismo rol no privilegiado como propietario
-del esquema y para ejecutar la aplicación. Si separas migrador y ejecución:
+No concedas membresías de `pagos_migration_owner` u otros roles privilegiados a
+`pagos_runtime`. `NOINHERIT` no basta por sí solo: un miembro todavía puede usar
+`SET ROLE`, y la validación rechaza membresías transitivas hacia propietarios de
+tablas o roles con `SUPERUSER`, `BYPASSRLS`, `CREATEROLE` o `CREATEDB`.
 
-- Aplica todas las migraciones con el migrador antes de iniciar la aplicación.
-- Concede al rol de ejecución los privilegios DML de las tablas existentes y
-  `SELECT` en `schema_migrations` y `retention_plans`.
-- Concede `SELECT`, `INSERT` y `UPDATE` en `tenant_api_rate_windows`; la cuota usa
-  esas tres operaciones.
-- Mantén `audit_log` limitado a `SELECT` e `INSERT`. No concedas `UPDATE`,
-  `DELETE` o `TRUNCATE`; sus triggers también rechazan esas operaciones.
-- No concedas `BYPASSRLS`, superusuario ni acceso público a PostgreSQL.
+### Grants DML del rol de ejecución
+
+Después de aplicar las migraciones, el propietario concede exactamente estos
+privilegios. En una base nueva, arranca el servicio detrás del firewall o en modo
+de mantenimiento, aplica los grants y solo entonces habilita el tráfico. En una
+actualización, applícalos antes de reiniciar los writers.
+
+```sql
+GRANT USAGE ON SCHEMA public TO pagos_runtime;
+
+GRANT SELECT, INSERT, UPDATE ON
+    tenants,
+    tenant_accounts,
+    payment_intents,
+    inbound_messages,
+    gmail_confirmations,
+    outbox_events,
+    users,
+    memberships,
+    api_keys,
+    inbound_addresses,
+    account_verification_challenges,
+    webhook_endpoints,
+    webhook_deliveries,
+    tenant_silent_state,
+    tenant_api_rate_windows
+TO pagos_runtime;
+
+GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
+GRANT SELECT ON retention_plans TO pagos_runtime;
+GRANT SELECT, UPDATE ON silent_tenant_metrics TO pagos_runtime;
+
+REVOKE ALL ON schema_migrations FROM pagos_runtime;
+REVOKE CREATE ON SCHEMA public FROM pagos_runtime;
+REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM pagos_runtime;
+```
+
+`audit_log` permanece limitado a `SELECT` e `INSERT`; sus triggers también
+rechazan mutaciones. El rol de ejecución no es propietario de las tablas, por lo
+que PostgreSQL le niega `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY` y
+`ALTER TABLE audit_log DISABLE TRIGGER ...` con SQLSTATE `42501`. Las pruebas de
+integración verifican ambos rechazos y que RLS y los triggers siguen habilitados.
+
+Antes de desplegar, conectado con `pagos_runtime`, comprueba:
+
+```sql
+SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb
+FROM pg_roles
+WHERE rolname = current_user;
+
+SELECT schemaname, tablename
+FROM pg_tables
+WHERE tableowner = current_user
+  AND schemaname NOT IN ('pg_catalog', 'information_schema')
+  AND schemaname NOT LIKE 'pg_toast%'
+  AND schemaname NOT LIKE 'pg_temp_%';
+```
+
+La primera consulta debe devolver `false` en los cuatro atributos y la segunda no
+debe devolver filas. No expongas PostgreSQL públicamente.
 
 Las migraciones se aplican al iniciar y llevan checksum. Nunca edites una
 migración ya aplicada: agrega una nueva. Haz respaldo y prueba la actualización en
@@ -83,7 +158,8 @@ automáticamente; exporta las variables en el supervisor o servicio systemd.
 
 | Variable | Valor por defecto | Restricción / efecto |
 |---|---:|---|
-| `DATABASE_URL` | Obligatoria | PostgreSQL privado; rol sin superusuario ni `BYPASSRLS` |
+| `DATABASE_URL` | Obligatoria | PostgreSQL privado; pool DML de `pagos_runtime`, sin propiedad ni escalación |
+| `MIGRATION_DATABASE_URL` | Obligatoria | Pool del propietario para migraciones y backfill; se cierra antes de abrir ejecución |
 | `ADMIN_TOKEN` | Obligatorio | Al menos 32 bytes; secreto administrativo global |
 | `HTTP_ADDR` | `:8080` | Escucha HTTP; terminar TLS en un proxy inverso |
 | `SMTP_ADDR` | `:25` | Puerto entrante sin relay |

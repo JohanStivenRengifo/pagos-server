@@ -5,6 +5,12 @@ ALTER TABLE outbox_events
     ADD COLUMN last_attempt_at timestamptz,
     ADD COLUMN last_error text NOT NULL DEFAULT '' CHECK (char_length(last_error) <= 512);
 
+-- Phase 0 can contain rows for every tenant and lifecycle status. The restricted
+-- migration owner is subject to FORCE RLS, and earlier tenant-loop migrations leave
+-- app.tenant_id set to only the last tenant. Suspend FORCE only for these two
+-- backfills; the migration transaction restores it on commit or rollback.
+ALTER TABLE outbox_events NO FORCE ROW LEVEL SECURITY;
+
 UPDATE outbox_events
 SET type = CASE type
     WHEN 'payment.confirmed' THEN 'payment_intent.matched'
@@ -18,6 +24,7 @@ SET dedupe_key = CASE
     ELSE 'legacy:' || id::text
 END;
 
+ALTER TABLE outbox_events FORCE ROW LEVEL SECURITY;
 ALTER TABLE outbox_events ALTER COLUMN dedupe_key SET NOT NULL;
 ALTER TABLE outbox_events DROP CONSTRAINT outbox_events_status_check;
 ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_status_check

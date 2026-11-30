@@ -31,11 +31,8 @@ func (s *Store) CreateWebhookEndpoint(ctx context.Context, input NewWebhookEndpo
 	}
 	var created CreatedWebhookEndpoint
 	err = s.withTenantTx(ctx, input.TenantID, func(tx pgx.Tx) error {
-		var status domain.TenantStatus
-		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, input.TenantID).Scan(&status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrTenantNotFound
-			}
+		status, err := lockTenant(ctx, tx, input.TenantID)
+		if err != nil {
 			return err
 		}
 		if status != domain.TenantActive {
@@ -132,6 +129,11 @@ func (s *Store) EmitWebhookEvent(ctx context.Context, input NewWebhookEvent) (We
 }
 
 func enqueueWebhookEventTx(ctx context.Context, tx pgx.Tx, input NewWebhookEvent) (WebhookEvent, bool, error) {
+	// Endpoint creation and replay take this same lock before reading or changing
+	// deliveries, so every emission sees a stable endpoint set.
+	if _, err := lockTenant(ctx, tx, input.TenantID); err != nil {
+		return WebhookEvent{}, false, err
+	}
 	var paymentIntentID, inboundMessageID any
 	if input.PaymentIntentID != "" {
 		paymentIntentID = input.PaymentIntentID
@@ -386,9 +388,12 @@ func (s *Store) ReleaseWebhookDeliveries(ctx context.Context, tenantID string, d
 func (s *Store) ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error) {
 	generation := 0
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM outbox_events WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
-			tenantID, eventID).Scan(&status); err != nil {
+		if _, err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		var status, eventType string
+		if err := tx.QueryRow(ctx, `SELECT status, type FROM outbox_events WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+			tenantID, eventID).Scan(&status, &eventType); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrWebhookNotFound
 			}
@@ -404,10 +409,11 @@ func (s *Store) ReplayWebhookEvent(ctx context.Context, tenantID, eventID string
 		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO webhook_deliveries (tenant_id, event_id, endpoint_id, generation, next_attempt_at)
-			SELECT d.tenant_id, d.event_id, d.endpoint_id, $3, now()
-			FROM webhook_deliveries d
-			WHERE d.tenant_id=$1 AND d.event_id=$2 AND d.generation=$3-1
-			ON CONFLICT DO NOTHING`, tenantID, eventID, generation)
+			SELECT w.tenant_id, $2, w.id, $3, now()
+			FROM webhook_endpoints w
+			WHERE w.tenant_id=$1 AND w.disabled_at IS NULL
+			  AND (cardinality(w.event_types)=0 OR $4=ANY(w.event_types))
+			ON CONFLICT DO NOTHING`, tenantID, eventID, generation, eventType)
 		if err != nil {
 			return err
 		}

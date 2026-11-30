@@ -10,6 +10,7 @@ import (
 func setRequiredEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("DATABASE_URL", "postgres://pagos:test@localhost:5432/pagos_test")
+	t.Setenv("MIGRATION_DATABASE_URL", "postgres://pagos_owner:test@localhost:5432/pagos_test")
 	t.Setenv("ADMIN_TOKEN", strings.Repeat("a", 32))
 	t.Setenv("HTTP_ADDR", "")
 	t.Setenv("SMTP_ADDR", "")
@@ -224,6 +225,15 @@ func TestLoadRequiresDatabaseURL(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() succeeded without DATABASE_URL")
+	}
+}
+
+func TestLoadRequiresMigrationDatabaseURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("MIGRATION_DATABASE_URL", "")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() succeeded without MIGRATION_DATABASE_URL")
 	}
 }
 

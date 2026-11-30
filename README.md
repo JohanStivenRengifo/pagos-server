@@ -28,7 +28,8 @@ Servicio Go que recibe alertas de Bancolombia reenviadas por Gmail, autentica el
 Copia `.env.example` a `.env` y ajusta los valores. La aplicación no carga `.env` automáticamente; exporta las variables o usa tu supervisor/servicio systemd.
 
 ```powershell
-$env:DATABASE_URL = 'postgres://pagos:change-me@127.0.0.1:5432/pagos?sslmode=disable'
+$env:DATABASE_URL = 'postgres://pagos_runtime:change-me@127.0.0.1:5432/pagos?sslmode=disable'
+$env:MIGRATION_DATABASE_URL = 'postgres://pagos_migration_owner:change-me@127.0.0.1:5432/pagos?sslmode=disable'
 $env:ADMIN_TOKEN = 'un-token-administrativo-de-al-menos-32-bytes'
 $env:HTTP_ADDR = ':8080'
 $env:SMTP_ADDR = ':25'
@@ -57,7 +58,7 @@ espacios. Entrégala desde un gestor de secretos. Para rotar, cambia
 `RAW_MAIL_PREVIOUS_KEYS` como JSON `{"v1":"<base64 de 32 bytes>"}` hasta que el
 job termine. Las claves y el correo plano nunca se registran en logs.
 
-Las migraciones se aplican automáticamente al iniciar. `DATABASE_URL` debe usar un rol `NOSUPERUSER NOBYPASSRLS`; el servidor valida ambos atributos antes de abrir los listeners. El rol puede ser propietario de las tablas porque RLS está forzado. No expongas PostgreSQL públicamente. Los roles de membresía (`OWNER|ADMIN|CASHIER|VIEWER`), los scopes de API key y el `ADMIN_TOKEN` son controles distintos; consulta la matriz y los procedimientos en [el runbook operativo](docs/runbooks/phase-1-operations.md).
+Las migraciones y el backfill de correo legacy se aplican automáticamente al iniciar con `MIGRATION_DATABASE_URL`, cuyo rol es propietario del esquema. Ese pool se cierra antes de abrir `DATABASE_URL`, el pool de ejecución, que no ejecuta migraciones. El rol de ejecución debe ser `NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB`, no poseer tablas de aplicación ni heredar privilegios de un propietario; el servidor lo valida antes de abrir los listeners. No uses el mismo rol para ambas URLs. No expongas PostgreSQL públicamente. Los roles de membresía (`OWNER|ADMIN|CASHIER|VIEWER`), los scopes de API key y el `ADMIN_TOKEN` son controles distintos; consulta la matriz, los grants y los procedimientos en [el runbook operativo](docs/runbooks/phase-1-operations.md).
 
 ## Ejecutar
 

@@ -385,7 +385,7 @@ func TestValidateRuntimeRoleAcceptsNonBypassRole(t *testing.T) {
 }
 
 func TestValidateRuntimeRoleRejectsUnsafeRoles(t *testing.T) {
-	for _, attribute := range []string{"SUPERUSER", "BYPASSRLS"} {
+	for _, attribute := range []string{"SUPERUSER", "BYPASSRLS", "CREATEROLE", "CREATEDB"} {
 		t.Run(attribute, func(t *testing.T) {
 			ctx := context.Background()
 			admin := openTestPool(t)

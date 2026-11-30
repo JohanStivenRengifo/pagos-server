@@ -1,0 +1,284 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestValidateRuntimeRoleRejectsApplicationTableOwnership(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	fixture := newRuntimeRoleFixture(t, admin)
+	if _, err := fixture.pool.Exec(ctx, `CREATE TABLE outbox_events (id uuid PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t)}
+	err := repo.ValidateRuntimeRole(ctx)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "owns application tables") {
+		t.Fatalf("ValidateRuntimeRole() error = %v, want application table ownership rejection", err)
+	}
+}
+
+func TestValidateRuntimeRoleRejectsInheritedTableOwnerPrivileges(t *testing.T) {
+	for _, transitive := range []bool{false, true} {
+		name := "direct"
+		if transitive {
+			name = "transitive"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			admin := openTestPool(t)
+			fixture := newRuntimeRoleFixture(t, admin)
+			owner := fmt.Sprintf("pagos_table_owner_%d", time.Now().UnixNano())
+			quotedOwner := pgx.Identifier{owner}.Sanitize()
+			if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedOwner+` NOLOGIN NOSUPERUSER NOBYPASSRLS`); err != nil {
+				t.Fatal(err)
+			}
+			fixture.extraRoles = append(fixture.extraRoles, owner)
+			quotedSchema := pgx.Identifier{fixture.schema}.Sanitize()
+			if _, err := admin.Exec(ctx, `ALTER SCHEMA `+quotedSchema+` OWNER TO `+quotedOwner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Exec(ctx, `CREATE TABLE `+quotedSchema+`.outbox_events (id uuid PRIMARY KEY)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Exec(ctx, `ALTER TABLE `+quotedSchema+`.outbox_events OWNER TO `+quotedOwner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+pgx.Identifier{fixture.role}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+
+			if transitive {
+				group := fmt.Sprintf("pagos_owner_group_%d", time.Now().UnixNano())
+				quotedGroup := pgx.Identifier{group}.Sanitize()
+				if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedGroup+` NOLOGIN INHERIT NOSUPERUSER NOBYPASSRLS`); err != nil {
+					t.Fatal(err)
+				}
+				fixture.extraRoles = append(fixture.extraRoles, group)
+				if _, err := admin.Exec(ctx, `GRANT `+quotedOwner+` TO `+quotedGroup); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := admin.Exec(ctx, `GRANT `+quotedGroup+` TO `+pgx.Identifier{fixture.role}.Sanitize()); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := admin.Exec(ctx, `GRANT `+quotedOwner+` TO `+pgx.Identifier{fixture.role}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+
+			repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t)}
+			err := repo.ValidateRuntimeRole(ctx)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cannot inherit application table owner privileges") {
+				t.Fatalf("ValidateRuntimeRole() error = %v, want inherited owner privilege rejection", err)
+			}
+		})
+	}
+}
+
+func TestValidateRuntimeRoleRejectsRoleOrDatabaseCreationEscalation(t *testing.T) {
+	for _, attribute := range []string{"CREATEROLE", "CREATEDB"} {
+		t.Run(attribute, func(t *testing.T) {
+			ctx := context.Background()
+			admin := openTestPool(t)
+			role := fmt.Sprintf("pagos_escalation_runtime_%d", time.Now().UnixNano())
+			password := role + "_password"
+			quotedRole := pgx.Identifier{role}.Sanitize()
+			if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRole+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+quotedRole) })
+			privileged := fmt.Sprintf("pagos_escalation_%s_%d", strings.ToLower(attribute), time.Now().UnixNano())
+			quotedPrivileged := pgx.Identifier{privileged}.Sanitize()
+			if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedPrivileged+` NOLOGIN `+attribute); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_, _ = admin.Exec(context.Background(), `REVOKE `+quotedPrivileged+` FROM `+quotedRole)
+				_, _ = admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+quotedPrivileged)
+			})
+			if _, err := admin.Exec(ctx, `GRANT `+quotedPrivileged+` TO `+quotedRole); err != nil {
+				t.Fatal(err)
+			}
+			pool := connectLoginRolePool(t, role, password)
+			repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
+			err := repo.ValidateRuntimeRole(ctx)
+			if err == nil || !strings.Contains(strings.ToUpper(err.Error()), "CANNOT INHERIT "+attribute) {
+				t.Fatalf("ValidateRuntimeRole() error = %v, want inherited %s rejection", err, attribute)
+			}
+		})
+	}
+}
+
+func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	suffix := time.Now().UnixNano()
+	owner := fmt.Sprintf("pagos_migration_owner_%d", suffix)
+	runtime := fmt.Sprintf("pagos_runtime_%d", suffix)
+	password := owner + "_password"
+	quotedOwner := pgx.Identifier{owner}.Sanitize()
+	quotedRuntime := pgx.Identifier{runtime}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedOwner+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRuntime+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("runtime_split_%d", suffix)
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+quotedSchema+` AUTHORIZATION `+quotedOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanupCtx, `DROP SCHEMA IF EXISTS `+quotedSchema+` CASCADE`)
+		_, _ = admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+quotedRuntime)
+		_, _ = admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+quotedOwner)
+	})
+	ownerURL, err := runtimeRoleDatabaseURL(owner, password, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeURL, err := runtimeRoleDatabaseURL(runtime, password, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cipher := testStoreCipher(t)
+	if err := MigrateAndBackfill(ctx, ownerURL, cipher); err != nil {
+		t.Fatalf("MigrateAndBackfill() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.retention_plans TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, UPDATE ON `+quotedSchema+`.silent_tenant_metrics TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, err := NewRuntime(ctx, runtimeURL, cipher)
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	defer repo.Close()
+	if _, err := repo.CreateTenant(ctx, NewTenant{
+		RegisteredEmail: "split-runtime@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
+	}); err != nil {
+		t.Fatalf("runtime DML with non-owner role: %v", err)
+	}
+
+	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)
+	assertRuntimePermissionDenied(t, err)
+	_, err = repo.pool.Exec(ctx, `ALTER TABLE outbox_events NO FORCE ROW LEVEL SECURITY`)
+	assertRuntimePermissionDenied(t, err)
+	_, err = repo.pool.Exec(ctx, `ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update`)
+	assertRuntimePermissionDenied(t, err)
+	_, err = repo.pool.Exec(ctx, `ALTER TABLE audit_log DISABLE TRIGGER USER`)
+	assertRuntimePermissionDenied(t, err)
+
+	var forced bool
+	if err := admin.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid=$1::regclass`, quotedSchema+".outbox_events").Scan(&forced); err != nil || !forced {
+		t.Fatalf("outbox FORCE RLS after runtime DDL attempts = %t, error:%v", forced, err)
+	}
+	var triggerEnabled bool
+	if err := admin.QueryRow(ctx, `SELECT tgenabled <> 'D' FROM pg_trigger WHERE tgrelid=$1::regclass AND tgname='audit_log_no_update'`, quotedSchema+".audit_log").Scan(&triggerEnabled); err != nil || !triggerEnabled {
+		t.Fatalf("audit trigger enabled after runtime DDL attempt = %t, error:%v", triggerEnabled, err)
+	}
+	if _, err := NewRuntime(ctx, ownerURL, cipher); err == nil || !strings.Contains(strings.ToLower(err.Error()), "owns application tables") {
+		t.Fatalf("NewRuntime() with migration owner error = %v, want table owner rejection", err)
+	}
+}
+
+func assertRuntimePermissionDenied(t *testing.T, err error) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("runtime statement error = %v, want permission denied SQLSTATE 42501", err)
+	}
+}
+
+type runtimeRoleFixture struct {
+	role       string
+	schema     string
+	pool       *pgxpool.Pool
+	extraRoles []string
+}
+
+func newRuntimeRoleFixture(t *testing.T, admin *pgxpool.Pool) *runtimeRoleFixture {
+	t.Helper()
+	ctx := context.Background()
+	role := fmt.Sprintf("pagos_runtime_validation_%d", time.Now().UnixNano())
+	password := role + "_password"
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRole+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("runtime_validation_%d", time.Now().UnixNano())
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+quotedSchema+` AUTHORIZATION `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	var fixture *runtimeRoleFixture
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanupCtx, `DROP SCHEMA IF EXISTS `+quotedSchema+` CASCADE`)
+		_, _ = admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+quotedRole)
+		if fixture != nil {
+			for i := len(fixture.extraRoles) - 1; i >= 0; i-- {
+				_, _ = admin.Exec(cleanupCtx, `DROP ROLE IF EXISTS `+pgx.Identifier{fixture.extraRoles[i]}.Sanitize())
+			}
+		}
+	})
+	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.User = role
+	cfg.ConnConfig.Password = password
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = make(map[string]string)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	cfg.MaxConns = 1
+	cfg.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	fixture = &runtimeRoleFixture{role: role, schema: schema, pool: pool}
+	return fixture
+}
+
+func runtimeRoleDatabaseURL(role, password, schema string) (string, error) {
+	parsed, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		return "", err
+	}
+	parsed.User = url.UserPassword(role, password)
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}

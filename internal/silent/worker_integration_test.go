@@ -124,12 +124,12 @@ func newRestrictedSilentWorkerFixture(t *testing.T) (*store.Store, store.Created
 	role := fmt.Sprintf("pagos_silent_rls_%d", time.Now().UnixNano())
 	password := role + "_password"
 	quotedRole := pgx.Identifier{role}.Sanitize()
-	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRole+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS`); err != nil {
+	if _, err := admin.Exec(ctx, `CREATE ROLE `+quotedRole+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
 		t.Fatal(err)
 	}
 	schema := fmt.Sprintf("silent_worker_rls_%d", time.Now().UnixNano())
 	quotedSchema := pgx.Identifier{schema}.Sanitize()
-	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+quotedSchema+` AUTHORIZATION `+quotedRole); err != nil {
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA `+quotedSchema); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -137,15 +137,38 @@ func newRestrictedSilentWorkerFixture(t *testing.T) (*store.Store, store.Created
 		_, _ = admin.Exec(context.Background(), `DROP OWNED BY `+quotedRole)
 		_, _ = admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+quotedRole)
 	})
-	parsedURL, err := url.Parse(databaseURL)
+	ownerURL, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsedURL.User = url.UserPassword(role, password)
-	query := parsedURL.Query()
-	query.Set("search_path", schema)
-	parsedURL.RawQuery = query.Encode()
-	repo, err := store.New(ctx, parsedURL.String(), testutil.RawMailCipher(t))
+	ownerQuery := ownerURL.Query()
+	ownerQuery.Set("search_path", schema)
+	ownerURL.RawQuery = ownerQuery.Encode()
+	runtimeURL, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeURL.User = url.UserPassword(role, password)
+	runtimeQuery := runtimeURL.Query()
+	runtimeQuery.Set("search_path", schema)
+	runtimeURL.RawQuery = runtimeQuery.Encode()
+	cipher := testutil.RawMailCipher(t)
+	if err := store.MigrateAndBackfill(ctx, ownerURL.String(), cipher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA `+quotedSchema+` TO `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `REVOKE ALL ON `+quotedSchema+`.schema_migrations FROM `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `REVOKE UPDATE, DELETE, TRUNCATE ON `+quotedSchema+`.audit_log FROM `+quotedRole); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := store.NewRuntime(ctx, runtimeURL.String(), cipher)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,14 +46,14 @@ func run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	repo, err := store.New(ctx, cfg.DatabaseURL, cipher)
+	if err := store.MigrateAndBackfill(ctx, cfg.MigrationDatabaseURL, cipher); err != nil {
+		return err
+	}
+	repo, err := store.NewRuntime(ctx, cfg.DatabaseURL, cipher)
 	if err != nil {
 		return err
 	}
 	defer repo.Close()
-	if err := repo.ValidateRuntimeRole(ctx); err != nil {
-		return err
-	}
 
 	errCh := make(chan error, 5)
 	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{

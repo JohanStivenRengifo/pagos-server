@@ -110,6 +110,10 @@ func (s *Store) ExpireTenantIntents(ctx context.Context, tenantID string, now ti
 }
 
 func expireIntents(ctx context.Context, tx pgx.Tx, tenantID string, now time.Time) error {
+	// Keep the lock order tenant -> payment intents -> outbox for every caller.
+	if _, err := lockTenant(ctx, tx, tenantID); err != nil {
+		return err
+	}
 	type expiredIntent struct {
 		id        string
 		amount    int64
