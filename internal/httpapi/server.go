@@ -7,6 +7,7 @@ import (
 
 	"pagos/internal/domain"
 	"pagos/internal/observability"
+	"pagos/internal/ui"
 )
 
 type APIStore interface {
@@ -75,6 +76,7 @@ type Server struct {
 	silentMetrics        SilentTenantMetricsSource
 	silentPolicy         domain.SilentTenantPolicy
 	now                  func() time.Time
+	sessions             *ui.SessionStore
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
@@ -116,11 +118,20 @@ func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
 	}
+	server.sessions = ui.NewSessionStore(server.now)
 	return server
 }
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(ui.StaticFS()))))
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.loginSubmit)
+	mux.HandleFunc("GET /logout", s.logout)
+	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("GET /{$}", s.homePage)
+	mux.HandleFunc("GET /dashboard", s.homePage)
+	mux.HandleFunc("GET /home", s.homePage)
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/admin/tenants", s.adminOnly(s.createTenant))
 	mux.HandleFunc("PUT /v1/admin/tenants/{id}/mail-policy", s.adminOnly(s.updateMailPolicy))
@@ -164,5 +175,5 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/webhook-events", s.tenantScope(domain.ScopeWebhooksManage, s.listWebhookEvents))
 	mux.HandleFunc("GET /v1/webhook-events/{id}", s.tenantScope(domain.ScopeWebhooksManage, s.getWebhookEvent))
 	mux.HandleFunc("POST /v1/webhook-events/{id}/replay", s.tenantScope(domain.ScopeWebhooksManage, s.replayWebhookEvent))
-	return mux
+	return s.withSecurityHeaders(mux)
 }

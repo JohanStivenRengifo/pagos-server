@@ -1,0 +1,33 @@
+{{define "base"}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - Pagos</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {{block "head" .}}{{end}}
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav aria-label="Primary">
+      <strong>Pagos</strong>
+      {{if .Session}}
+        <span class="role">{{.Session.Role}}</span>
+        <form method="post" action="/logout" class="inline">
+          <input type="hidden" name="csrf_token" value="{{.Session.CSRFToken}}">
+          <input type="hidden" name="_csrf" value="{{.Session.CSRFToken}}">
+          <button type="submit">Log out</button>
+        </form>
+      {{else}}
+        <a href="/login">Log in</a>
+      {{end}}
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    {{.Content}}
+  </main>
+</body>
+</html>
+{{end}}
