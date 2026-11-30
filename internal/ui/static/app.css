@@ -20,6 +20,7 @@ input, button { padding: .6rem .75rem; font-size: 1rem; border: 1px solid #d1d5d
 button { background: var(--accent); color: #fff; border: none; cursor: pointer; }
 button:focus, input:focus { outline: 3px solid #93c5fd; outline-offset: 2px; }
 .error { color: var(--danger); font-weight: 600; }
+.notice { color: #92400e; background: #fffbeb; border: 1px solid #f59e0b; padding: .75rem; border-radius: .5rem; font-weight: 600; }
 .inline { display: inline; }
 .role { padding: .15rem .5rem; background: #e0e7ff; border-radius: .25rem; }
 @media (max-width: 640px) {

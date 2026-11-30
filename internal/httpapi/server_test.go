@@ -129,6 +129,7 @@ func newFakeStore() *fakeStore {
 		metrics:          observability.NewMailMetrics(),
 		webhookEndpoints: make(map[string][]domain.WebhookEndpoint),
 		webhookEvents:    make(map[string][]domain.WebhookEvent),
+		publicPayments:   make(map[string]domain.PublicPayment),
 		rateWindows:      make(map[string]fakeRateWindow),
 	}
 }

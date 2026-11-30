@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS payment_intent_public_tokens (
 CREATE INDEX IF NOT EXISTS payment_intent_public_tokens_tenant_idx
     ON payment_intent_public_tokens (tenant_id, expires_at);
 
+DROP FUNCTION IF EXISTS resolve_public_payment(bytea);
 CREATE OR REPLACE FUNCTION resolve_public_payment(p_token_hash bytea)
 RETURNS TABLE (
     payment_intent_id uuid,
@@ -20,6 +21,8 @@ RETURNS TABLE (
     expires_at timestamptz,
     grace_until timestamptz,
     paid_at timestamptz,
+    review_required boolean,
+    review_reason text,
     bank text,
     account_last4 text,
     account_key text
@@ -47,6 +50,8 @@ BEGIN
            pi.expires_at,
            pi.grace_until,
            pi.paid_at,
+           pi.review_required,
+           COALESCE(pi.review_reason, ''),
            COALESCE(ta.bank, ''),
            COALESCE(ta.acct_last4, ''),
            COALESCE(ta.account_key, '')
@@ -62,5 +67,5 @@ BEGIN
 END;
 $$;
 
-GRANT SELECT, INSERT ON payment_intent_public_tokens TO PUBLIC;
+GRANT INSERT ON payment_intent_public_tokens TO PUBLIC;
 GRANT EXECUTE ON FUNCTION resolve_public_payment(bytea) TO PUBLIC;

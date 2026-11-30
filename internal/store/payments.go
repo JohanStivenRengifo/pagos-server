@@ -104,7 +104,21 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 					SELECT `+paymentIntentColumns+`
 					FROM payment_intents
 					WHERE tenant_id=$1 AND idempotency_key=$2`, tenantID, idempotencyKey))
-				return err
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at)
+					VALUES ($1, $2, $3, $4)
+					ON CONFLICT (payment_intent_id) DO UPDATE
+					SET token_hash = EXCLUDED.token_hash,
+					    created_at = now(),
+					    expires_at = EXCLUDED.expires_at`,
+					publicTokenHash[:], tenantID, intent.ID, intent.ExpiresAt); err != nil {
+					return fmt.Errorf("rotate public payment token: %w", err)
+				}
+				createdToken = publicToken
+				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
@@ -285,10 +299,12 @@ func (s *Store) GetPublicPayment(ctx context.Context, token string) (domain.Publ
 	var paidAt *time.Time
 	err := s.pool.QueryRow(ctx, `
 		SELECT payment_intent_id, tenant_id, expected_amount_cents, status, created_at,
-		       expires_at, grace_until, paid_at, bank, account_last4, account_key
+		       expires_at, grace_until, paid_at, review_required, review_reason,
+		       bank, account_last4, account_key
 		FROM resolve_public_payment($1)`, hash[:]).Scan(
 		&intentID, &tenantID, &pp.Intent.ExpectedAmountCents, &pp.Intent.Status,
 		&pp.Intent.CreatedAt, &pp.Intent.ExpiresAt, &pp.Intent.GraceUntil, &paidAt,
+		&pp.Intent.ReviewRequired, &pp.Intent.ReviewReason,
 		&pp.Bank, &pp.AccountLast4, &pp.BankKey,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

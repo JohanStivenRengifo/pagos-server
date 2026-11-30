@@ -460,20 +460,23 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request) {
 // --- Public payment page ---
 
 func publicPaymentStatus(pp domain.PublicPayment, now time.Time) string {
-	status := "waiting"
-	if pp.Intent.ReviewRequired {
-		status = "verifying"
-	}
 	switch pp.Intent.Status {
-	case "PAID":
-		status = "paid"
+	case "PAID", "LATE_MATCHED":
+		return "paid"
 	case "EXPIRED":
-		status = "expired"
+		return "expired"
 	}
-	if pp.Intent.Status == "PENDING" && !pp.Intent.ExpiresAt.IsZero() && now.After(pp.Intent.ExpiresAt) {
-		status = "expired"
+	expiry := pp.Intent.GraceUntil
+	if expiry.IsZero() {
+		expiry = pp.Intent.ExpiresAt
 	}
-	return status
+	if pp.Intent.Status == "PENDING" && !expiry.IsZero() && !now.Before(expiry) {
+		return "expired"
+	}
+	if pp.Intent.ReviewRequired {
+		return "verifying"
+	}
+	return "waiting"
 }
 
 func (s *Server) publicPaymentPage(w http.ResponseWriter, r *http.Request) {
@@ -515,22 +518,25 @@ func (s *Server) publicPaymentEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	send := func() {
+	send := func() (string, bool) {
 		current, ok, _ := s.store.GetPublicPayment(r.Context(), token)
 		if !ok {
-			return
+			return "", false
 		}
 		status := publicPaymentStatus(current, s.now())
 		payload, _ := json.Marshal(map[string]any{
-			"status":               status,
-			"amount_cents":         current.Intent.ExpectedAmountCents,
-			"expires_at":           current.Intent.ExpiresAt,
-			"bank_key":             current.BankKey,
+			"status":       status,
+			"amount_cents": current.Intent.ExpectedAmountCents,
+			"expires_at":   current.Intent.ExpiresAt,
+			"bank_key":     current.BankKey,
 		})
 		fmt.Fprintf(w, "event: status\ndata: %s\n\n", payload)
 		flusher.Flush()
+		return status, true
 	}
-	send()
+	if status, ok := send(); ok && (status == "paid" || status == "expired") {
+		return
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -538,7 +544,10 @@ func (s *Server) publicPaymentEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
-			send()
+			status, ok := send()
+			if !ok || status == "paid" || status == "expired" {
+				return
+			}
 		}
 	}
 }

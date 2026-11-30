@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"pagos/internal/domain"
 	"pagos/internal/testutil"
 )
 
@@ -173,4 +174,83 @@ func TestCreatePaymentIntentExhausts99Candidates(t *testing.T) {
 	if _, err := store.CreatePaymentIntent(ctx, tenant.ID, "overflow", 100000, time.Hour); !errors.Is(err, ErrNoUniqueAmount) {
 		t.Fatalf("exhaustion error = %v, want ErrNoUniqueAmount", err)
 	}
+}
+
+func TestCreatePaymentIntentIdempotentReplayRotatesPublicToken(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := store.CreatePaymentIntent(ctx, tenant.ID, "order-1", 100000, time.Hour)
+	if err != nil {
+		t.Fatalf("CreatePaymentIntent() error = %v", err)
+	}
+	if first.PublicToken == "" {
+		t.Fatal("expected public token on create")
+	}
+	pp, found, err := store.GetPublicPayment(ctx, first.PublicToken)
+	if err != nil || !found {
+		t.Fatalf("GetPublicPayment(first token) = %+v, %v, %v", pp, found, err)
+	}
+	if pp.Intent.ID != first.ID {
+		t.Fatalf("public payment intent id=%q want %q", pp.Intent.ID, first.ID)
+	}
+
+	replay, err := store.CreatePaymentIntent(ctx, tenant.ID, "order-1", 100000, time.Hour)
+	if err != nil {
+		t.Fatalf("idempotent replay error = %v", err)
+	}
+	if replay.ID != first.ID {
+		t.Fatalf("replay id=%q want %q", replay.ID, first.ID)
+	}
+	if replay.PublicToken == "" {
+		t.Fatal("expected public token on idempotent replay")
+	}
+	if replay.PublicToken == first.PublicToken {
+		t.Fatal("expected replay to rotate public token")
+	}
+
+	if _, found, err := store.GetPublicPayment(ctx, first.PublicToken); err != nil || found {
+		t.Fatalf("old token should be invalid after rotation: found=%v err=%v", found, err)
+	}
+	pp2, found, err := store.GetPublicPayment(ctx, replay.PublicToken)
+	if err != nil || !found {
+		t.Fatalf("GetPublicPayment(replayed token) = %+v, %v, %v", pp2, found, err)
+	}
+	if pp2.Intent.ID != first.ID {
+		t.Fatalf("rotated token intent id=%q want %q", pp2.Intent.ID, first.ID)
+	}
+}
+
+func TestGetPublicPaymentIncludesReviewRequired(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "review-order", 100000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE payment_intents SET review_required=true, review_reason='RISK_THRESHOLD' WHERE tenant_id=$1 AND id=$2`, tenant.ID, intent.ID); err != nil {
+		t.Fatalf("mark review_required: %v", err)
+	}
+	pp, found, err := store.GetPublicPayment(ctx, intent.PublicToken)
+	if err != nil || !found {
+		t.Fatalf("GetPublicPayment() = %+v, %v, %v", pp, found, err)
+	}
+	if !pp.Intent.ReviewRequired {
+		t.Fatal("expected review_required=true")
+	}
+	if pp.Intent.ReviewReason != "RISK_THRESHOLD" {
+		t.Fatalf("review_reason=%q", pp.Intent.ReviewReason)
+	}
+	if _, found, err := store.GetPublicPayment(ctx, "not-a-real-token"); err != nil || found {
+		t.Fatalf("bad token lookup = found=%v err=%v", found, err)
+	}
+	_ = domain.PaymentIntent{}
 }
