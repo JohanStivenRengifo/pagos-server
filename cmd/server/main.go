@@ -71,7 +71,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 	}()
 
-	detector, err := silent.New(repo, repo, silent.Config{
+	detector, err := silent.New(repo, silent.Config{
 		Policy: domain.SilentTenantPolicy{
 			SilenceHours: cfg.SilentTenantHours, ParseFailurePercent: cfg.SilentTenantParseFailurePercent,
 			MinParseAttempts: 20,

@@ -53,22 +53,16 @@ func TestSilentTenantDetectsHistoricalSilenceAndSuppressesDuplicateIncidents(t *
 	if !first.Eligible || !first.Silent || first.Reason != domain.SilentTenantReasonSilence || first.IncidentNumber != 1 {
 		t.Fatalf("first evaluation = %+v", first)
 	}
-	if first.Event == nil || first.Event.Type != domain.WebhookEventTenantSilent {
-		t.Fatalf("first event = %+v", first.Event)
-	}
 	if first.LastParsedAt == nil || first.LastParsedAt.Location() != time.UTC {
 		t.Fatalf("last parsed timestamp = %v, want UTC", first.LastParsedAt)
 	}
-	if _, created, err := repo.EmitWebhookEvent(ctx, *first.Event); err != nil || !created {
-		t.Fatalf("first emission created = %t, error = %v", created, err)
+	if got := silentStoreEventCount(t, repo, tenant.ID); got != 1 {
+		t.Fatalf("silent events after first evaluation = %d, want 1", got)
 	}
 
 	second := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
-	if !second.Silent || second.IncidentNumber != 1 || second.Event == nil || second.Event.DedupeKey != first.Event.DedupeKey {
+	if !second.Silent || second.IncidentNumber != 1 {
 		t.Fatalf("duplicate evaluation = %+v, first = %+v", second, first)
-	}
-	if _, created, err := repo.EmitWebhookEvent(ctx, *second.Event); err != nil || created {
-		t.Fatalf("duplicate emission created = %t, error = %v", created, err)
 	}
 	events, err := repo.ListWebhookEvents(ctx, tenant.ID, "", 10)
 	if err != nil || len(events) != 1 || events[0].Type != domain.WebhookEventTenantSilent {
@@ -96,15 +90,19 @@ func TestSilentTenantDetectsParseFailureRateOnlyAboveThresholdAndMinimum(t *test
 	}
 
 	atBoundary := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
-	if atBoundary.Silent || atBoundary.ParseAttempts != 20 || atBoundary.ParseFailures != 4 || atBoundary.Event != nil {
+	if atBoundary.Silent || atBoundary.ParseAttempts != 20 || atBoundary.ParseFailures != 4 {
 		t.Fatalf("20%% boundary evaluation = %+v", atBoundary)
 	}
 
 	seedSilentInbound(t, repo, tenant.ID, "PARSE_FAILED", now.Add(-time.Hour), "")
 	degraded := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
 	if !degraded.Silent || degraded.Reason != domain.SilentTenantReasonParseFailureRate ||
-		degraded.ParseAttempts != 21 || degraded.ParseFailures != 5 || degraded.Event == nil {
+		degraded.ParseAttempts != 21 || degraded.ParseFailures != 5 {
 		t.Fatalf("degraded evaluation = %+v", degraded)
+	}
+	events, err := repo.ListWebhookEvents(context.Background(), tenant.ID, "", 10)
+	if err != nil || len(events) != 1 || events[0].Type != domain.WebhookEventTenantSilent {
+		t.Fatalf("degraded silent events = %+v, %v", events, err)
 	}
 	var payload struct {
 		Reason           string  `json:"reason"`
@@ -112,7 +110,7 @@ func TestSilentTenantDetectsParseFailureRateOnlyAboveThresholdAndMinimum(t *test
 		ParseFailures    int     `json:"parse_failures"`
 		ParseFailureRate float64 `json:"parse_failure_rate"`
 	}
-	if err := json.Unmarshal(degraded.Event.Payload, &payload); err != nil {
+	if err := json.Unmarshal(events[0].Payload, &payload); err != nil {
 		t.Fatalf("decode event payload: %v", err)
 	}
 	if payload.Reason != "PARSE_FAILURE_RATE" || payload.ParseAttempts != 21 || payload.ParseFailures != 5 || payload.ParseFailureRate <= 20 {
@@ -145,13 +143,13 @@ func TestSilentTenantRecoveryResetsIncidentAndAllowsANewIncident(t *testing.T) {
 	if !first.Silent || first.IncidentNumber != 1 {
 		t.Fatalf("first incident = %+v", first)
 	}
-	if _, _, err := repo.EmitWebhookEvent(ctx, *first.Event); err != nil {
-		t.Fatal(err)
+	if got := silentStoreEventCount(t, repo, tenant.ID); got != 1 {
+		t.Fatalf("silent events after first incident = %d, want 1", got)
 	}
 
 	seedSilentInbound(t, repo, tenant.ID, "UNMATCHED", now.Add(-time.Hour), "bancolombia/1")
 	recovered := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
-	if recovered.Silent || recovered.Reason != "" || recovered.IncidentNumber != 1 || recovered.Event != nil {
+	if recovered.Silent || recovered.Reason != "" || recovered.IncidentNumber != 1 {
 		t.Fatalf("recovery evaluation = %+v", recovered)
 	}
 
@@ -162,11 +160,8 @@ func TestSilentTenantRecoveryResetsIncidentAndAllowsANewIncident(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
-	if !second.Silent || second.IncidentNumber != 2 || second.Event == nil || second.Event.DedupeKey == first.Event.DedupeKey {
+	if !second.Silent || second.IncidentNumber != 2 {
 		t.Fatalf("second incident = %+v, first = %+v", second, first)
-	}
-	if _, created, err := repo.EmitWebhookEvent(ctx, *second.Event); err != nil || !created {
-		t.Fatalf("second emission created = %t, error = %v", created, err)
 	}
 	events, err := repo.ListWebhookEvents(ctx, tenant.ID, "", 10)
 	if err != nil || len(events) != 2 {
@@ -176,6 +171,9 @@ func TestSilentTenantRecoveryResetsIncidentAndAllowsANewIncident(t *testing.T) {
 		if event.Type != domain.WebhookEventTenantSilent {
 			t.Fatalf("unexpected event after recovery = %+v", event)
 		}
+	}
+	if events[0].EventID == events[1].EventID {
+		t.Fatalf("separate incidents reused event ID %s", events[0].EventID)
 	}
 	metrics, err := repo.SilentTenantMetrics(ctx)
 	if err != nil || metrics.IncidentsOpened != 2 || metrics.Recoveries != 1 || metrics.SilentTenants != 1 {
@@ -198,12 +196,22 @@ func TestSilentTenantRequiresHistoricalParsedActivity(t *testing.T) {
 	seedSilentInbound(t, repo, parsedIgnored.ID, "IGNORED", now.Add(-25*time.Hour), "bancolombia/1")
 
 	ids, err := repo.SilentTenantIDs(ctx, "", 100)
-	if err != nil || len(ids) != 1 || ids[0] != parsedIgnored.ID {
-		t.Fatalf("eligible candidate IDs = %v, %v", ids, err)
+	if err != nil || len(ids) != 4 {
+		t.Fatalf("active candidate IDs = %v, %v", ids, err)
+	}
+	want := map[string]bool{newTenant.ID: true, failuresOnly.ID: true, untrustedOnly.ID: true, parsedIgnored.ID: true}
+	for _, tenantID := range ids {
+		if !want[tenantID] {
+			t.Fatalf("unexpected active candidate %s", tenantID)
+		}
+		delete(want, tenantID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("active candidates missing: %v", want)
 	}
 	for _, tenantID := range []string{newTenant.ID, failuresOnly.ID, untrustedOnly.ID} {
 		evaluation := evaluateSilentTenant(t, repo, tenantID, domain.DefaultSilentTenantPolicy(), now)
-		if evaluation.Eligible || evaluation.Silent || evaluation.Event != nil {
+		if evaluation.Eligible || evaluation.Silent {
 			t.Fatalf("ineligible tenant %s evaluation = %+v", tenantID, evaluation)
 		}
 	}
@@ -233,6 +241,83 @@ func TestSilentTenantSkipsSuspendedTenantsUntilReactivated(t *testing.T) {
 	}
 	if evaluation := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now); !evaluation.Silent {
 		t.Fatalf("reactivated evaluation = %+v", evaluation)
+	}
+}
+
+func TestSilentTenantIDsPagesActiveTenantsWithoutTenantScopedInboundReads(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	first := seedRLSTenant(t, admin, "paging-first")
+	second := seedRLSTenant(t, admin, "paging-second")
+	withoutHistory := createWebhookTestTenant(t, &Store{pool: admin}, "paging-no-history@example.com")
+	repo := &Store{pool: openRLSRolePool(t, admin)}
+
+	page, err := repo.SilentTenantIDs(ctx, "", 2)
+	if err != nil || len(page) != 2 {
+		t.Fatalf("first active tenant page = %v, %v", page, err)
+	}
+	next, err := repo.SilentTenantIDs(ctx, page[len(page)-1], 2)
+	if err != nil || len(next) != 1 {
+		t.Fatalf("second active tenant page = %v, %v", next, err)
+	}
+	want := map[string]bool{first.tenantID: true, second.tenantID: true, withoutHistory.ID: true}
+	for _, tenantID := range append(page, next...) {
+		if !want[tenantID] {
+			t.Fatalf("unexpected tenant %s in active pages %v", tenantID, append(page, next...))
+		}
+		delete(want, tenantID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("active tenants missing from pages: %v", want)
+	}
+}
+
+func TestSilentTenantEventSurvivesFailedEnqueueAndRecovery(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createWebhookTestTenant(t, repo, "atomic-event@example.com")
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	seedSilentInbound(t, repo, tenant.ID, "UNMATCHED", now.Add(-25*time.Hour), "bancolombia/1")
+
+	first := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
+	if !first.Silent || first.IncidentNumber != 1 {
+		t.Fatalf("first incident = %+v", first)
+	}
+	if got := silentStoreEventCount(t, repo, tenant.ID); got != 1 {
+		t.Fatalf("silent events after incident transaction = %d, want 1", got)
+	}
+
+	installSilentOutboxFailure(t, repo)
+	t.Cleanup(func() { removeSilentOutboxFailure(t, repo) })
+	if _, err := repo.EvaluateSilentTenant(ctx, tenant.ID, domain.DefaultSilentTenantPolicy(), now); err == nil {
+		t.Fatal("EvaluateSilentTenant() succeeded despite forced outbox failure")
+	}
+	if got := silentStoreEventCount(t, repo, tenant.ID); got != 1 {
+		t.Fatalf("silent events after failed enqueue = %d, want 1", got)
+	}
+	metrics, err := repo.SilentTenantMetrics(ctx)
+	if err != nil || metrics.Evaluations != 1 || metrics.IncidentsOpened != 1 || metrics.SilentTenants != 1 {
+		t.Fatalf("metrics after rolled-back enqueue = %+v, %v", metrics, err)
+	}
+
+	removeSilentOutboxFailure(t, repo)
+	seedSilentInbound(t, repo, tenant.ID, "UNMATCHED", now.Add(-time.Hour), "bancolombia/1")
+	recovered := evaluateSilentTenant(t, repo, tenant.ID, domain.DefaultSilentTenantPolicy(), now)
+	if recovered.Silent || recovered.IncidentNumber != 1 {
+		t.Fatalf("recovery after failed enqueue = %+v", recovered)
+	}
+	if got := silentStoreEventCount(t, repo, tenant.ID); got != 1 {
+		t.Fatalf("silent events after recovery = %d, want 1", got)
+	}
+	metrics, err = repo.SilentTenantMetrics(ctx)
+	if err != nil || metrics.Recoveries != 1 || metrics.SilentTenants != 0 {
+		t.Fatalf("recovery metrics = %+v, %v", metrics, err)
 	}
 }
 
@@ -305,6 +390,55 @@ func evaluateSilentTenant(t *testing.T, repo *Store, tenantID string, policy dom
 		t.Fatalf("EvaluateSilentTenant() error = %v", err)
 	}
 	return evaluation
+}
+
+func silentStoreEventCount(t *testing.T, repo *Store, tenantID string) int {
+	t.Helper()
+	events, err := repo.ListWebhookEvents(context.Background(), tenantID, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Type == domain.WebhookEventTenantSilent {
+			count++
+		}
+	}
+	return count
+}
+
+func installSilentOutboxFailure(t *testing.T, repo *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := repo.pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION fail_tenant_silent_outbox_for_test() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.type = 'tenant.silent' THEN
+				RAISE EXCEPTION 'forced tenant.silent outbox failure';
+			END IF;
+			RETURN NEW;
+		END
+		$$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.pool.Exec(ctx, `
+		CREATE TRIGGER fail_tenant_silent_outbox_for_test
+		BEFORE INSERT ON outbox_events
+		FOR EACH ROW EXECUTE FUNCTION fail_tenant_silent_outbox_for_test()`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removeSilentOutboxFailure(t *testing.T, repo *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := repo.pool.Exec(ctx, `DROP TRIGGER IF EXISTS fail_tenant_silent_outbox_for_test ON outbox_events`); err != nil {
+		t.Errorf("drop silent outbox failure trigger: %v", err)
+	}
+	if _, err := repo.pool.Exec(ctx, `DROP FUNCTION IF EXISTS fail_tenant_silent_outbox_for_test()`); err != nil {
+		t.Errorf("drop silent outbox failure function: %v", err)
+	}
 }
 
 var silentInboundSequence atomic.Uint64

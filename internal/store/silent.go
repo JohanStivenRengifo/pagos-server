@@ -18,31 +18,7 @@ const parsedSilentInbound = `
 var _ domain.SilentTenantRepository = (*Store)(nil)
 
 func (s *Store) SilentTenantIDs(ctx context.Context, after string, limit int) ([]string, error) {
-	if limit < 1 || limit > 1000 {
-		limit = 100
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT t.id::text
-		FROM tenants t
-		WHERE t.status='ACTIVE' AND ($2='' OR t.id>$2::uuid)
-		  AND EXISTS (
-			SELECT 1 FROM inbound_messages m
-			WHERE m.tenant_id=t.id AND m.source='bancolombia' AND (`+parsedSilentInbound+`)
-		  )
-		ORDER BY t.id LIMIT $1`, limit, after)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return s.ActiveTenantIDs(ctx, after, limit)
 }
 
 func (s *Store) EvaluateSilentTenant(ctx context.Context, tenantID string, policy domain.SilentTenantPolicy, now time.Time) (domain.SilentTenantEvaluation, error) {
@@ -179,10 +155,12 @@ func (s *Store) EvaluateSilentTenant(ctx context.Context, tenantID string, polic
 			if err != nil {
 				return fmt.Errorf("encode silent tenant event: %w", err)
 			}
-			evaluation.Event = &domain.NewWebhookEvent{
+			if _, _, err := enqueueWebhookEventTx(ctx, tx, domain.NewWebhookEvent{
 				TenantID: tenantID, Type: domain.WebhookEventTenantSilent,
 				DedupeKey: fmt.Sprintf("tenant-silent:%s:%d", tenantID, incidentNumber),
 				Payload:   payload,
+			}); err != nil {
+				return fmt.Errorf("enqueue tenant.silent: %w", err)
 			}
 		}
 		return nil

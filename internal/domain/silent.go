@@ -51,7 +51,6 @@ type SilentTenantEvaluation struct {
 	LastParsedAt   *time.Time
 	ParseAttempts  int
 	ParseFailures  int
-	Event          *NewWebhookEvent
 }
 
 type SilentTenantMetrics struct {
@@ -66,8 +65,4 @@ type SilentTenantRepository interface {
 	SilentTenantIDs(ctx context.Context, after string, limit int) ([]string, error)
 	EvaluateSilentTenant(ctx context.Context, tenantID string, policy SilentTenantPolicy, now time.Time) (SilentTenantEvaluation, error)
 	SilentTenantMetrics(ctx context.Context) (SilentTenantMetrics, error)
-}
-
-type WebhookEventEmitter interface {
-	EmitWebhookEvent(ctx context.Context, input NewWebhookEvent) (WebhookEvent, bool, error)
 }

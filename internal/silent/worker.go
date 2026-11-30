@@ -27,14 +27,13 @@ func DefaultConfig() Config {
 }
 
 type Detector struct {
-	repo    domain.SilentTenantRepository
-	emitter domain.WebhookEventEmitter
-	config  Config
+	repo   domain.SilentTenantRepository
+	config Config
 }
 
-func New(repo domain.SilentTenantRepository, emitter domain.WebhookEventEmitter, config Config) (*Detector, error) {
-	if repo == nil || emitter == nil {
-		return nil, errors.New("silent tenant detector requires a repository and webhook emitter")
+func New(repo domain.SilentTenantRepository, config Config) (*Detector, error) {
+	if repo == nil {
+		return nil, errors.New("silent tenant detector requires a repository")
 	}
 	if err := config.Policy.Validate(); err != nil {
 		return nil, err
@@ -45,7 +44,7 @@ func New(repo domain.SilentTenantRepository, emitter domain.WebhookEventEmitter,
 	if config.Now == nil {
 		config.Now = time.Now
 	}
-	return &Detector{repo: repo, emitter: emitter, config: config}, nil
+	return &Detector{repo: repo, config: config}, nil
 }
 
 func (d *Detector) Policy() domain.SilentTenantPolicy { return d.config.Policy }
@@ -88,16 +87,8 @@ func (d *Detector) RunOnce(ctx context.Context) error {
 				cycleErrors = append(cycleErrors, err)
 				return errors.Join(cycleErrors...)
 			}
-			evaluation, err := d.repo.EvaluateSilentTenant(ctx, tenantID, d.config.Policy, d.config.Now())
-			if err != nil {
+			if _, err := d.repo.EvaluateSilentTenant(ctx, tenantID, d.config.Policy, d.config.Now()); err != nil {
 				cycleErrors = append(cycleErrors, fmt.Errorf("evaluate silent tenant %s: %w", tenantID, err))
-				continue
-			}
-			if !evaluation.Eligible || evaluation.Event == nil {
-				continue
-			}
-			if _, _, err := d.emitter.EmitWebhookEvent(ctx, *evaluation.Event); err != nil {
-				cycleErrors = append(cycleErrors, fmt.Errorf("emit tenant.silent for %s: %w", tenantID, err))
 			}
 		}
 		if len(tenantIDs) < d.config.TenantLimit {
