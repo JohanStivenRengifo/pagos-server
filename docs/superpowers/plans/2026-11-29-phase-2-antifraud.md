@@ -26,21 +26,21 @@
 
 ### Task 1: Verification engine and receipt hashes
 
-- Add `verification_requests`, receipt exact/perceptual hashes, domain verification ports/types.
+- Add migration `015_verifications.sql`, `verification_requests`, receipt exact/perceptual hashes, domain verification ports/types.
 - Implement all five statuses with amount/time/name matching against authentic inbound transfers.
 - Add stdlib dHash and exact SHA-256; duplicate hashes mark review reason `RECEIPT_REUSED`.
 - Commit `feat: verify receipts against authentic transfers`.
 
 ### Task 2: Explainable risk scoring, partial payments, and manual reconciliation
 
-- Add configurable risk rules/weights/threshold and persisted explanations.
+- Add migration `016_risk_reconciliation.sql` with configurable risk rules/weights/threshold and persisted explanations.
 - Partial/excess suggestions remain REVIEW.
 - ADMIN-only manual assignment with required reason and audit; CASHIER denied.
 - Commit `feat: add explainable fraud review and reconciliation`.
 
 ### Task 3: Opt-in cross-tenant fraud signal network
 
-- Add tenant consent/terms, global HMAC salt, reports, threshold query, expiry, dispute/withdrawal, feature flag.
+- Add migration `017_fraud_signals.sql` with tenant consent/terms, global HMAC salt, reports, threshold query, expiry, dispute/withdrawal, feature flag.
 - Add `docs/legal.md` TODO requiring attorney review.
 - Commit `feat: add privacy-preserving fraud signals`.
 
