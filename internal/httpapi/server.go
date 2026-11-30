@@ -26,6 +26,7 @@ type APIStore interface {
 	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]domain.PaymentIntent, error)
 	GetInboundMessage(ctx context.Context, tenantID, id string) (domain.InboundMessage, bool, error)
 	ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]domain.InboundMessage, error)
+	CreateVerification(ctx context.Context, tenantID string, request domain.VerificationRequest, policy domain.VerificationPolicy) (domain.VerificationResult, error)
 	LatestGmailConfirmation(ctx context.Context, tenantID string, now time.Time) (string, bool, error)
 	CreateUser(ctx context.Context, input domain.NewUser) (domain.User, error)
 	ListUsers(ctx context.Context, tenantID string) ([]domain.User, error)
@@ -49,11 +50,17 @@ type SilentTenantMetricsSource interface {
 	SilentTenantMetrics(ctx context.Context) (domain.SilentTenantMetrics, error)
 }
 
+const (
+	defaultVerificationWindow       = 15 * time.Minute
+	defaultReceiptDistanceThreshold = 6
+)
+
 type Server struct {
 	store                APIStore
 	adminToken           string
 	verificationMinCents int64
 	verificationMaxCents int64
+	verificationWindow   time.Duration
 	metrics              *observability.MailMetrics
 	silentMetrics        SilentTenantMetricsSource
 	silentPolicy         domain.SilentTenantPolicy
@@ -68,19 +75,33 @@ func NewWithVerificationRange(store APIStore, adminToken string, minAmountCents,
 	return newServer(store, adminToken, minAmountCents, maxAmountCents, metrics...).routes()
 }
 
+func NewWithVerificationWindow(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
+	verificationWindow time.Duration, metrics ...*observability.MailMetrics,
+) http.Handler {
+	server := newServer(store, adminToken, minAmountCents, maxAmountCents, metrics...)
+	if verificationWindow > 0 {
+		server.verificationWindow = verificationWindow
+	}
+	return server.routes()
+}
+
 func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
 	mailMetrics *observability.MailMetrics, silentMetrics SilentTenantMetricsSource, silentPolicy domain.SilentTenantPolicy,
+	verificationWindow ...time.Duration,
 ) http.Handler {
 	server := newServer(store, adminToken, minAmountCents, maxAmountCents, mailMetrics)
 	server.silentMetrics = silentMetrics
 	server.silentPolicy = silentPolicy
+	if len(verificationWindow) > 0 && verificationWindow[0] > 0 {
+		server.verificationWindow = verificationWindow[0]
+	}
 	return server.routes()
 }
 
 func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) *Server {
 	server := &Server{
 		store: store, adminToken: adminToken, verificationMinCents: minAmountCents,
-		verificationMaxCents: maxAmountCents, now: time.Now,
+		verificationMaxCents: maxAmountCents, verificationWindow: defaultVerificationWindow, now: time.Now,
 	}
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
@@ -103,6 +124,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/payment-intents/{id}", s.tenantScope(domain.ScopeIntentsRead, s.getPaymentIntent))
 	mux.HandleFunc("GET /v1/inbound-messages", s.tenantScope(domain.ScopeIntentsRead, s.listInboundMessages))
 	mux.HandleFunc("GET /v1/inbound-messages/{id}", s.tenantScope(domain.ScopeIntentsRead, s.getInboundMessage))
+	mux.HandleFunc("POST /v1/verifications", s.tenantScope(domain.ScopeIntentsWrite, s.createVerification))
 	mux.HandleFunc("GET /v1/gmail-confirmation", s.tenantScope(domain.ScopeIntentsRead, s.gmailConfirmation))
 	mux.HandleFunc("GET /v1/accounts", s.tenantScope(domain.ScopeIntentsRead, s.listTenantAccounts))
 	mux.HandleFunc("POST /v1/accounts/{id}/verification-challenge", s.tenantAdminOnly(s.createVerificationChallenge))

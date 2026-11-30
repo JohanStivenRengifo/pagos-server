@@ -36,6 +36,7 @@ $env:SMTP_ADDR = ':25'
 $env:SMTP_DOMAIN = 'in.tudominio.co'
 $env:VERIFICATION_MIN_CENTS = '100'
 $env:VERIFICATION_MAX_CENTS = '9999'
+$env:VERIFICATION_WINDOW_MINUTES = '15'
 $env:WEBHOOK_MAX_ATTEMPTS = '5'
 $env:WEBHOOK_RETRY_BASE = '1s'
 $env:WEBHOOK_RETRY_MAX = '1m'
@@ -121,12 +122,42 @@ Content-Type: application/json
 }
 ```
 
+## Verificar un comprobante
+
+`POST /v1/verifications` exige scope `intents:write`. Compara la declaración del
+cliente con transferencias entrantes auténticas, sin conciliar ni cambiar el
+estado del intent. La ventana temporal es simétrica y se configura con
+`VERIFICATION_WINDOW_MINUTES` (15 minutos por defecto). La transferencia también
+debe caer entre la creación del intent y el fin de su gracia.
+
+```http
+POST /v1/verifications
+Authorization: Bearer <TENANT_API_KEY>
+Content-Type: application/json
+
+{
+  "payment_intent_id": "uuid",
+  "amount_cents": 100001,
+  "payer_name": "Juan García",
+  "transfer_at": "2026-11-29T12:00:00Z",
+  "receipt_image_base64": "opcional"
+}
+```
+
+Responde `201` con `VERIFIED`, `PENDING`, `NOT_FOUND`, `ALREADY_USED` o
+`MISMATCH`. `mismatch_fields` identifica importe, hora o pagador incompatibles.
+La imagen es opcional y se procesa en memoria: solo se conservan SHA-256 y dHash
+de 64 bits, nunca OCR ni bytes de la imagen. Un hash igual, o distancia Hamming
+menor o igual a 6, en otro intent del mismo tenant marca `review_required` con
+`RECEIPT_REUSED`.
+
 ## Endpoints del tenant
 
 - `GET /v1/payment-intents`
 - `GET /v1/payment-intents/{id}`
 - `GET /v1/inbound-messages?status=REVIEW&limit=50&offset=0`
 - `GET /v1/inbound-messages/{id}`
+- `POST /v1/verifications`
 - `GET /v1/gmail-confirmation`
 - `GET /v1/accounts`
 - `POST /v1/accounts/{id}/verification-challenge`

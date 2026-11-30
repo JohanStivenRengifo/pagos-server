@@ -145,7 +145,8 @@ func run(ctx context.Context, cfg config.Config) error {
 	httpServer := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewWithOperationalMetrics(repo, cfg.AdminToken, cfg.VerificationMinCents,
-			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy()),
+			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy(),
+			time.Duration(cfg.VerificationWindowMinutes)*time.Minute),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

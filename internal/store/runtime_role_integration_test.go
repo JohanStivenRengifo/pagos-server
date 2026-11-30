@@ -163,7 +163,7 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows TO `+quotedRuntime); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {

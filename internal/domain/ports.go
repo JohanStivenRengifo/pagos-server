@@ -80,6 +80,7 @@ type Repository interface {
 	OnboardingRepository
 	PaymentRepository
 	InboundRepository
+	VerificationRepository
 	GmailConfirmationRepository
 	IdentityRepository
 	AuditRepository

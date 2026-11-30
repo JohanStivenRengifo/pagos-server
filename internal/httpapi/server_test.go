@@ -16,45 +16,50 @@ import (
 )
 
 type fakeStore struct {
-	pingErr          error
-	tenants          map[string]store.Tenant
-	created          store.CreatedTenant
-	createErr        error
-	intents          map[string]store.PaymentIntent
-	createIntentErr  error
-	lastIntentTenant string
-	listIntentCalls  int
-	inbound          map[string]store.InboundMessage
-	gmailCode        string
-	gmailOK          bool
-	mailPolicies     map[string][]store.MailSenderPolicy
-	accountKeys      map[string]string
-	resolutions      map[string]domain.APIKeyResolution
-	users            map[string][]domain.User
-	memberships      map[string][]domain.Membership
-	apiKeys          map[string][]domain.APIKey
-	audit            map[string][]domain.AuditEntry
-	accounts         map[string][]domain.TenantAccount
-	lifecycleTenant  domain.Tenant
-	lifecycleInput   domain.TenantLifecycleUpdate
-	rotatedAddress   string
-	rotationOverlap  int64
-	challenge        domain.VerificationChallenge
-	challengeTenant  string
-	challengeAccount string
-	revoked          map[string]bool
-	metrics          *observability.MailMetrics
-	webhookEndpoints map[string][]domain.WebhookEndpoint
-	webhookEvents    map[string][]domain.WebhookEvent
-	replayGeneration int
-	replayTenant     string
-	deleteResult     domain.PayerDeletionResult
-	deleteErr        error
-	lastDeleteTenant string
-	lastDeletePayer  string
-	rateWindows      map[string]fakeRateWindow
-	rateLimitCalls   int
-	rateLimitErr     error
+	pingErr                 error
+	tenants                 map[string]store.Tenant
+	created                 store.CreatedTenant
+	createErr               error
+	intents                 map[string]store.PaymentIntent
+	createIntentErr         error
+	lastIntentTenant        string
+	listIntentCalls         int
+	inbound                 map[string]store.InboundMessage
+	gmailCode               string
+	gmailOK                 bool
+	mailPolicies            map[string][]store.MailSenderPolicy
+	accountKeys             map[string]string
+	resolutions             map[string]domain.APIKeyResolution
+	users                   map[string][]domain.User
+	memberships             map[string][]domain.Membership
+	apiKeys                 map[string][]domain.APIKey
+	audit                   map[string][]domain.AuditEntry
+	accounts                map[string][]domain.TenantAccount
+	lifecycleTenant         domain.Tenant
+	lifecycleInput          domain.TenantLifecycleUpdate
+	rotatedAddress          string
+	rotationOverlap         int64
+	challenge               domain.VerificationChallenge
+	challengeTenant         string
+	challengeAccount        string
+	revoked                 map[string]bool
+	metrics                 *observability.MailMetrics
+	webhookEndpoints        map[string][]domain.WebhookEndpoint
+	webhookEvents           map[string][]domain.WebhookEvent
+	replayGeneration        int
+	replayTenant            string
+	deleteResult            domain.PayerDeletionResult
+	deleteErr               error
+	lastDeleteTenant        string
+	lastDeletePayer         string
+	verificationResult      domain.VerificationResult
+	verificationErr         error
+	lastVerificationTenant  string
+	lastVerificationRequest domain.VerificationRequest
+	lastVerificationPolicy  domain.VerificationPolicy
+	rateWindows             map[string]fakeRateWindow
+	rateLimitCalls          int
+	rateLimitErr            error
 }
 
 func newFakeStore() *fakeStore {
@@ -173,6 +178,26 @@ func (f *fakeStore) DeletePayerData(_ context.Context, tenantID, payerID string)
 	f.lastDeleteTenant = tenantID
 	f.lastDeletePayer = payerID
 	return f.deleteResult, f.deleteErr
+}
+
+func (f *fakeStore) CreateVerification(_ context.Context, tenantID string, request domain.VerificationRequest, policy domain.VerificationPolicy) (domain.VerificationResult, error) {
+	f.lastVerificationTenant = tenantID
+	f.lastVerificationRequest = request
+	f.lastVerificationPolicy = policy
+	if f.verificationErr != nil {
+		return domain.VerificationResult{}, f.verificationErr
+	}
+	result := f.verificationResult
+	if result.ID == "" {
+		result.ID = "55555555-5555-4555-8555-555555555555"
+	}
+	if result.Status == "" {
+		result.Status = domain.VerificationVerified
+	}
+	if result.CreatedAt.IsZero() {
+		result.CreatedAt = time.Now().UTC()
+	}
+	return result, nil
 }
 
 func (f *fakeStore) LatestGmailConfirmation(_ context.Context, tenantID string, _ time.Time) (string, bool, error) {

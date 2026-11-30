@@ -384,7 +384,11 @@ func requireTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
+	return decodeJSONWithLimit(w, r, destination, maxJSONBytes)
+}
+
+func decodeJSONWithLimit(w http.ResponseWriter, r *http.Request, destination any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(destination); err != nil {

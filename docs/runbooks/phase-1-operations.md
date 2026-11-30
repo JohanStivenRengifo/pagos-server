@@ -112,6 +112,8 @@ GRANT SELECT, INSERT, UPDATE ON
     tenant_api_rate_windows
 TO pagos_runtime;
 
+GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
+
 GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
 GRANT SELECT ON retention_plans TO pagos_runtime;
 GRANT SELECT, UPDATE ON silent_tenant_metrics TO pagos_runtime;

@@ -17,6 +17,7 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("SMTP_DOMAIN", "")
 	t.Setenv("VERIFICATION_MIN_CENTS", "")
 	t.Setenv("VERIFICATION_MAX_CENTS", "")
+	t.Setenv("VERIFICATION_WINDOW_MINUTES", "")
 	t.Setenv("WEBHOOK_MAX_ATTEMPTS", "")
 	t.Setenv("WEBHOOK_RETRY_BASE", "")
 	t.Setenv("WEBHOOK_RETRY_MAX", "")
@@ -71,6 +72,34 @@ func TestLoadRejectsInvalidVerificationAmountRange(t *testing.T) {
 			t.Setenv("VERIFICATION_MAX_CENTS", values[1])
 			if _, err := Load(); err == nil {
 				t.Fatal("Load() accepted an invalid verification amount range")
+			}
+		})
+	}
+}
+
+func TestLoadConfiguresVerificationWindow(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.VerificationWindowMinutes != 15 {
+		t.Fatalf("verification window = %d, want 15", cfg.VerificationWindowMinutes)
+	}
+	t.Setenv("VERIFICATION_WINDOW_MINUTES", "30")
+	cfg, err = Load()
+	if err != nil || cfg.VerificationWindowMinutes != 30 {
+		t.Fatalf("configured verification window = %d, %v", cfg.VerificationWindowMinutes, err)
+	}
+}
+
+func TestLoadRejectsInvalidVerificationWindow(t *testing.T) {
+	for _, value := range []string{"0", "1441", "invalid"} {
+		t.Run(value, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("VERIFICATION_WINDOW_MINUTES", value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load() accepted VERIFICATION_WINDOW_MINUTES=%q", value)
 			}
 		})
 	}

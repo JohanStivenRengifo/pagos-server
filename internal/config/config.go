@@ -21,6 +21,7 @@ type Config struct {
 	SMTPDomain                      string
 	VerificationMinCents            int64
 	VerificationMaxCents            int64
+	VerificationWindowMinutes       int64
 	WebhookMaxAttempts              int
 	WebhookRetryBase                time.Duration
 	WebhookRetryMax                 time.Duration
@@ -45,6 +46,7 @@ func Load() (Config, error) {
 		SMTPDomain:                      envOrDefault("SMTP_DOMAIN", "in.tudominio.co"),
 		VerificationMinCents:            100,
 		VerificationMaxCents:            9999,
+		VerificationWindowMinutes:       15,
 		WebhookMaxAttempts:              5,
 		WebhookRetryBase:                time.Second,
 		WebhookRetryMax:                 time.Minute,
@@ -75,6 +77,12 @@ func Load() (Config, error) {
 	}
 	if cfg.VerificationMinCents < 1 || cfg.VerificationMaxCents < cfg.VerificationMinCents {
 		return Config{}, errors.New("VERIFICATION_MIN_CENTS and VERIFICATION_MAX_CENTS must define a positive range")
+	}
+	if cfg.VerificationWindowMinutes, err = envInt64("VERIFICATION_WINDOW_MINUTES", cfg.VerificationWindowMinutes); err != nil {
+		return Config{}, err
+	}
+	if cfg.VerificationWindowMinutes < 1 || cfg.VerificationWindowMinutes > 1440 {
+		return Config{}, errors.New("VERIFICATION_WINDOW_MINUTES must be between 1 and 1440")
 	}
 	maxAttempts, err := envInt64("WEBHOOK_MAX_ATTEMPTS", int64(cfg.WebhookMaxAttempts))
 	if err != nil {
