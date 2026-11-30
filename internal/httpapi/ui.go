@@ -22,7 +22,7 @@ type pageData struct {
 
 func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
@@ -33,42 +33,38 @@ func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
 }
 
 func (s *Server) currentSession(r *http.Request) (ui.Session, bool) {
-	for _, name := range []string{"pagos_session", "session", "sid"} {
-		if cookie, err := r.Cookie(name); err == nil {
-			if session, ok := s.sessions.Get(cookie.Value); ok {
-				return session, true
-			}
-		}
+	cookie, err := r.Cookie("pagos_session")
+	if err != nil {
+		return ui.Session{}, false
+	}
+	if session, ok := s.sessions.Get(cookie.Value); ok {
+		return session, true
 	}
 	return ui.Session{}, false
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, session ui.Session) {
-	for _, name := range []string{"pagos_session", "session", "sid"} {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    session.ID,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   int((8 * 3600)),
-		})
-	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "pagos_session",
+		Value:    session.ID,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int((8 * 3600)),
+	})
 }
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
-	for _, name := range []string{"pagos_session", "session", "sid"} {
-		http.SetCookie(w, &http.Cookie{
-			Name:     name,
-			Value:    "",
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   -1,
-		})
-	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "pagos_session",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +72,11 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	token := s.sessions.IssueLoginToken()
+	token, err := s.sessions.IssueLoginToken()
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	for _, name := range []string{"pagos_csrf", "csrf", "_csrf", "csrftoken"} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
@@ -148,81 +148,44 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	credential := getField("api_key", "token", "key", "secret", "password", "apiToken", "apiKey")
-	tenantID := getField("tenant_id", "tenant", "tenantId")
-	email := getField("email")
 
-	var newSession ui.Session
-	var ok bool
-	if credential != "" {
-		resolution, resolved, err := s.store.ResolveAPIKey(r.Context(), credential)
-		if err != nil || !resolved {
-			s.renderLoginError(w, "Invalid credentials")
-			return
-		}
-		if resolution.Tenant.Status != domain.TenantActive {
-			s.renderLoginError(w, "Tenant is suspended")
-			return
-		}
-		role := resolution.Role
-		if role == "" {
-			if domain.HasScope(resolution.Scopes, domain.ScopeAdmin) {
-				role = domain.RoleAdmin
-			} else {
-				role = domain.RoleViewer
-			}
-		}
-		newSession = s.sessions.Create(resolution.Tenant.ID, resolution.UserID, role, resolution.Scopes)
-		ok = true
-	} else if email != "" && tenantID != "" {
-		users, err := s.store.ListUsers(r.Context(), tenantID)
-		if err != nil {
-			s.renderLoginError(w, "Invalid credentials")
-			return
-		}
-		var userID string
-		for _, u := range users {
-			if strings.EqualFold(u.Email, email) {
-				userID = u.ID
-				break
-			}
-		}
-		if userID == "" {
-			s.renderLoginError(w, "Invalid credentials")
-			return
-		}
-		memberships, err := s.store.ListMemberships(r.Context(), tenantID)
-		if err != nil {
-			s.renderLoginError(w, "Invalid credentials")
-			return
-		}
-		var role domain.Role
-		for _, m := range memberships {
-			if m.UserID == userID {
-				role = m.Role
-				break
-			}
-		}
-		if role == "" {
-			role = domain.RoleViewer
-		}
-		newSession = s.sessions.Create(tenantID, userID, role, nil)
-		ok = true
-	} else {
+	if credential == "" {
 		s.renderLoginError(w, "Missing credentials")
 		return
 	}
 
-	if !ok {
+	resolution, resolved, err := s.store.ResolveAPIKey(r.Context(), credential)
+	if err != nil || !resolved {
 		s.renderLoginError(w, "Invalid credentials")
 		return
 	}
+	if resolution.Tenant.Status != domain.TenantActive {
+		s.renderLoginError(w, "Tenant is suspended")
+		return
+	}
+	role := resolution.Role
+	if role == "" {
+		if domain.HasScope(resolution.Scopes, domain.ScopeAdmin) {
+			role = domain.RoleAdmin
+		} else {
+			role = domain.RoleViewer
+		}
+	}
+	newSession, err := s.sessions.Create(resolution.Tenant.ID, resolution.UserID, role, resolution.Scopes)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	s.setSessionCookie(w, newSession)
-	// consume login token
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) renderLoginError(w http.ResponseWriter, msg string) {
-	token := s.sessions.IssueLoginToken()
+	token, err := s.sessions.IssueLoginToken()
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	for _, name := range []string{"pagos_csrf", "csrf", "_csrf", "csrftoken"} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
@@ -239,20 +202,33 @@ func (s *Server) renderLoginError(w http.ResponseWriter, msg string) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	session, hasSession := s.currentSession(r)
-	if r.Method == http.MethodPost && hasSession {
-		if err := r.ParseForm(); err == nil {
-			token := firstNonEmpty(r.FormValue("csrf_token"), r.FormValue("_csrf"), r.FormValue("csrf"))
-			if subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) != 1 {
-				w.WriteHeader(http.StatusForbidden)
-				s.renderPage(w, "Login", "loginContent", pageData{Title: "Login", Error: "Invalid or missing CSRF token", CSRFToken: session.CSRFToken})
-				return
-			}
+	if err := r.ParseForm(); err != nil {
+		w.WriteHeader(http.StatusForbidden)
+		if hasSession {
+			s.renderPage(w, "Login", "loginContent", pageData{Title: "Login", Error: "Invalid or missing CSRF token", CSRFToken: session.CSRFToken})
+		} else {
+			s.renderPage(w, "Login", "loginContent", pageData{Title: "Login", Error: "Invalid or missing CSRF token"})
 		}
+		return
 	}
-	if hasSession {
-		s.sessions.Delete(session.ID)
+	if !hasSession {
+		s.clearSessionCookie(w)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
 	}
+	token := firstNonEmpty(r.FormValue("csrf_token"), r.FormValue("_csrf"), r.FormValue("csrf"))
+	if subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) != 1 {
+		w.WriteHeader(http.StatusForbidden)
+		s.renderPage(w, "Login", "loginContent", pageData{Title: "Login", Error: "Invalid or missing CSRF token", CSRFToken: session.CSRFToken})
+		return
+	}
+	s.sessions.Delete(session.ID)
 	s.clearSessionCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
@@ -276,7 +252,10 @@ func (s *Server) renderPage(w http.ResponseWriter, title string, contentName str
 	}
 	data.Content = template.HTML(buf.String())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = ui.Render(w, "base", data)
+	if err := ui.Render(w, "base", data); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
 }
 
 func firstNonEmpty(values ...string) string {

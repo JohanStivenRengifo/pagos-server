@@ -42,11 +42,17 @@ func NewSessionStore(now func() time.Time) *SessionStore {
 	}
 }
 
-func (s *SessionStore) Create(tenantID, userID string, role domain.Role, scopes []domain.Scope) Session {
+func (s *SessionStore) Create(tenantID, userID string, role domain.Role, scopes []domain.Scope) (Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id, _ := randomToken(32)
-	csrf, _ := randomToken(32)
+	id, err := randomToken(32)
+	if err != nil {
+		return Session{}, err
+	}
+	csrf, err := randomToken(32)
+	if err != nil {
+		return Session{}, err
+	}
 	now := s.now().UTC()
 	session := Session{
 		ID:        id,
@@ -59,7 +65,7 @@ func (s *SessionStore) Create(tenantID, userID string, role domain.Role, scopes 
 		ExpiresAt: now.Add(s.ttl),
 	}
 	s.sessions[id] = session
-	return session
+	return session, nil
 }
 
 func (s *SessionStore) Get(id string) (Session, bool) {
@@ -82,10 +88,13 @@ func (s *SessionStore) Delete(id string) {
 	delete(s.sessions, id)
 }
 
-func (s *SessionStore) IssueLoginToken() string {
+func (s *SessionStore) IssueLoginToken() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	token, _ := randomToken(32)
+	token, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
 	s.loginTokens[token] = s.now().UTC().Add(s.loginTokenTTL)
 	// prune
 	for t, exp := range s.loginTokens {
@@ -93,7 +102,7 @@ func (s *SessionStore) IssueLoginToken() string {
 			delete(s.loginTokens, t)
 		}
 	}
-	return token
+	return token, nil
 }
 
 func (s *SessionStore) ValidateLoginToken(token string) bool {
@@ -107,6 +116,18 @@ func (s *SessionStore) ValidateLoginToken(token string) bool {
 		delete(s.loginTokens, token)
 		return false
 	}
+	// single-use: consume on successful validation
+	delete(s.loginTokens, token)
+	return true
+}
+
+func (s *SessionStore) ConsumeLoginToken(token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.loginTokens[token]; !ok {
+		return false
+	}
+	delete(s.loginTokens, token)
 	return true
 }
 
