@@ -5,8 +5,8 @@
   <p class="notice" role="status">No envíes pantallazos; el pago se confirma solo.</p>
   <dl>
     <div class="field">
-      <dt>Monto (centavos)</dt>
-      <dd id="amount">{{.PublicPayment.Intent.ExpectedAmountCents}}</dd>
+      <dt>Monto</dt>
+      <dd id="amount">{{formatCOP .PublicPayment.Intent.ExpectedAmountCents}}</dd>
     </div>
     <div class="field">
       <dt>Banco</dt>

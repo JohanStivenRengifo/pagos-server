@@ -6,6 +6,26 @@
 ALTER TABLE payment_intent_public_tokens
     ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 1;
 
+-- Legacy 018 rows were random tokens whose plaintext cannot be recalculated from
+-- PUBLIC_TOKEN_KEY. Mark them as version 0 so replay/ensure never overwrites
+-- their hash and the previously issued link keeps resolving until revoked/expired.
+-- Guard: only on first 019 application (018 did not create ensure_public_payment_token).
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE p.proname = 'ensure_public_payment_token'
+           AND n.nspname = current_schema()
+    ) THEN
+        UPDATE payment_intent_public_tokens
+           SET token_version = 0
+         WHERE token_version = 1;
+    END IF;
+END
+$$;
+
 ALTER TABLE payment_intent_public_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payment_intent_public_tokens FORCE ROW LEVEL SECURITY;
 
@@ -41,6 +61,35 @@ BEGIN
     IF owner_name IS NULL THEN
         RAISE EXCEPTION 'payment_intent_public_tokens owner not found';
     END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_roles r
+         WHERE r.rolname = owner_name
+           AND (r.rolsuper OR r.rolbypassrls)
+    ) THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'pagos_definer_owner') THEN
+            EXECUTE 'CREATE ROLE pagos_definer_owner NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT';
+        ELSE
+            EXECUTE 'ALTER ROLE pagos_definer_owner NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT';
+        END IF;
+        EXECUTE format('ALTER TABLE %I.payment_intent_public_tokens OWNER TO pagos_definer_owner', schema_name);
+        owner_name := 'pagos_definer_owner';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_catalog.pg_roles r
+         WHERE r.rolname = owner_name
+           AND (r.rolsuper OR r.rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'payment_intent_public_tokens owner % must not be superuser or BYPASSRLS', owner_name;
+    END IF;
+
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', schema_name, owner_name);
+    EXECUTE format('GRANT SELECT ON %I.payment_intents TO %I', schema_name, owner_name);
+    EXECUTE format('GRANT SELECT ON %I.tenant_accounts TO %I', schema_name, owner_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I.payment_intent_public_tokens TO %I', schema_name, owner_name);
 
     EXECUTE format($fn$
         CREATE OR REPLACE FUNCTION %1$I.ensure_public_payment_token(
@@ -79,14 +128,8 @@ BEGIN
             ) VALUES (
                 p_token_hash, v_tenant_id, p_intent_id, p_expires_at, 1
             )
-            ON CONFLICT (payment_intent_id) DO UPDATE
-            SET token_hash = CASE
-                WHEN %1$I.payment_intent_public_tokens.token_version = 1
-                 AND %1$I.payment_intent_public_tokens.token_hash <> EXCLUDED.token_hash
-                THEN EXCLUDED.token_hash
-                ELSE %1$I.payment_intent_public_tokens.token_hash
-            END
-            RETURNING %1$I.payment_intent_public_tokens.token_version INTO v_version;
+            ON CONFLICT (payment_intent_id) DO NOTHING
+            RETURNING token_version INTO v_version;
 
             IF v_version IS NULL THEN
                 SELECT t.token_version

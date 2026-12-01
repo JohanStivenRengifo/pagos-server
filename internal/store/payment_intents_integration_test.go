@@ -362,6 +362,38 @@ func TestPublicPaymentTokenGrantsPreventCrossTenantCreation(t *testing.T) {
 }
 
 
+func TestLegacyPublicPaymentTokenSurvivesReplay(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "legacy@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil { t.Fatal(err) }
+	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "order-legacy", 100000, time.Hour)
+	if err != nil { t.Fatal(err) }
+
+	legacyToken := "legacy-random-token-that-cannot-be-rederived"
+	legacyHash := sha256.Sum256([]byte(legacyToken))
+	if _, err := store.pool.Exec(ctx, `UPDATE payment_intent_public_tokens SET token_hash=$1, token_version=0 WHERE tenant_id=$2 AND payment_intent_id=$3`, legacyHash[:], tenant.ID, intent.ID); err != nil {
+		t.Fatalf("set legacy token: %v", err)
+	}
+
+	replay, err := store.CreatePaymentIntent(ctx, tenant.ID, "order-legacy", 100000, time.Hour)
+	if err != nil { t.Fatalf("replay CreatePaymentIntent: %v", err) }
+	if replay.ID != intent.ID { t.Fatalf("replay intent id=%q want %q", replay.ID, intent.ID) }
+	if replay.PublicToken != "" { t.Fatalf("legacy replay should not derive plaintext token, got %q", replay.PublicToken) }
+
+	pp, found, err := store.GetPublicPayment(ctx, legacyToken)
+	if err != nil || !found { t.Fatalf("legacy token should still resolve: found=%v err=%v", found, err) }
+	if pp.Intent.ID != intent.ID { t.Fatalf("resolved intent=%q want %q", pp.Intent.ID, intent.ID) }
+
+	var version int
+	var storedHash []byte
+	if err := store.pool.QueryRow(ctx, `SELECT token_version, token_hash FROM payment_intent_public_tokens WHERE tenant_id=$1 AND payment_intent_id=$2`, tenant.ID, intent.ID).Scan(&version, &storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if version != 0 { t.Fatalf("token_version=%d want 0", version) }
+	if string(storedHash) != string(legacyHash[:]) { t.Fatal("legacy hash was overwritten") }
+}
+
 func TestRevokePublicPaymentLinkInvalidatesPreviousToken(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

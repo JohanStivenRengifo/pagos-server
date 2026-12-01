@@ -41,7 +41,7 @@ func TestPublicPaymentPageUnauthenticatedAndAccessible(t *testing.T) {
 		`tabindex="-1"`,
 		`No envíes pantallazos; el pago se confirma solo.`,
 		`role="status"`,
-		`100001`,
+		`$1.000,01`,
 		`BANCOLOMBIA`,
 		`3000000000`,
 		`4321`,

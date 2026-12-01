@@ -50,11 +50,11 @@ ORDER BY c.relname;
 
 | Migration | Function | Fixed `search_path` | Owner non-superuser/no BYPASSRLS | PUBLIC execute revoked | Tenant/intent check | Status |
 |---|---|---:|---:|---:|---:|---|
-| `017_fraud_signals.sql` | `fraud_signal_threshold(text, bytea)` | Yes (`pg_catalog, <schema>, pg_temp`) | Yes (pinned to table owner) | Yes | Uses `app.tenant_id` and consent checks | OK |
+| `017_fraud_signals.sql` | `fraud_signal_threshold(text, bytea)` | Yes (`pg_catalog, <schema>, pg_temp`) | No explicit `ALTER FUNCTION ... OWNER TO` in migration | Yes | Uses `app.tenant_id` and consent checks | OK (owner hardening recommended) |
 | `018_public_payment_tokens.sql` | `resolve_public_payment(bytea)` | No | Not pinned | No (PUBLIC) | Sets tenant from token; no app.tenant_id ownership check needed for public lookup | **Hardened by 019** |
-| `019_public_payment_token_hardening.sql` | `ensure_public_payment_token(uuid, bytea, timestamptz)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to `payment_intent_public_tokens` owner) | Yes | **Yes**: verifies intent belongs to `app.tenant_id` | OK |
-| `019_public_payment_token_hardening.sql` | `revoke_public_payment_token(uuid, bytea, timestamptz)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to table owner) | Yes | **Yes**: verifies intent belongs to `app.tenant_id` | OK |
-| `019_public_payment_token_hardening.sql` | `resolve_public_payment(bytea)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to table owner) | Yes | Public lookup by token hash; sets `app.tenant_id` after resolving token row | OK |
+| `019_public_payment_token_hardening.sql` | `ensure_public_payment_token(uuid, bytea, timestamptz)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to table owner; migration auto-remediates unsafe superuser/BYPASSRLS owner to `pagos_definer_owner` and fails if still unsafe) | Yes | **Yes**: verifies intent belongs to `app.tenant_id`; never overwrites existing `token_hash` (legacy `v0` preserved) | OK |
+| `019_public_payment_token_hardening.sql` | `revoke_public_payment_token(uuid, bytea, timestamptz)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to table owner; same remediation/check) | Yes | **Yes**: verifies intent belongs to `app.tenant_id` | OK |
+| `019_public_payment_token_hardening.sql` | `resolve_public_payment(bytea)` | Yes (`pg_catalog, pg_temp`) | Yes (pinned to table owner; same remediation/check) | Yes | Public lookup by token hash; sets `app.tenant_id` after resolving token row | OK |
 
 All Task 0 SECURITY DEFINER functions use schema-qualified names in function bodies and fixed `search_path`.
 
@@ -72,9 +72,10 @@ All Task 0 SECURITY DEFINER functions use schema-qualified names in function bod
 ## Task 0 remediation summary
 
 - Added `019_public_payment_token_hardening.sql`.
-- Added `token_version` to `payment_intent_public_tokens` for deterministic token derivation/revocation.
+- Added `token_version` to `payment_intent_public_tokens` for deterministic token derivation/revocation. Legacy 018 random-token rows are marked `token_version=0` on first 019 upgrade so their hashes are never overwritten.
 - Enabled and forced RLS on `payment_intent_public_tokens`.
 - Revoked PUBLIC table/function privileges introduced by 018.
-- Added `ensure_public_payment_token` and `revoke_public_payment_token` SECURITY DEFINER functions with tenant/intent ownership checks.
+- Added `ensure_public_payment_token` and `revoke_public_payment_token` SECURITY DEFINER functions with tenant/intent ownership checks, fixed `search_path`, schema-qualified names, and owner pinning. Migration enforces non-superuser/no-BYPASSRLS owner (auto-remediates unsafe owner to `pagos_definer_owner` where possible; fails if still unsafe).
+- `ensure_public_payment_token` never overwrites an existing `token_hash`; legacy `v0` rows remain resolvable until revoked/expired.
 - Hardened `resolve_public_payment` with fixed `search_path`, schema-qualified names, owner pinning, and PUBLIC execute revocation.
-- Added store/http tests covering no-privilege role and runtime-role-wrong-tenant-context denial for foreign-intent token creation.
+- Added store/http tests covering no-privilege role and runtime-role-wrong-tenant-context denial for foreign-intent token creation, and legacy v0 replay preservation.

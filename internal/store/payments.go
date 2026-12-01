@@ -285,6 +285,10 @@ func (s *Store) ensurePublicPaymentToken(ctx context.Context, tx pgx.Tx, intentI
 		intentID, hash[:], expiresAt).Scan(&version); err != nil {
 		return "", fmt.Errorf("ensure public payment token: %w", err)
 	}
+	if version == 0 {
+		// Legacy 018 random token: plaintext cannot be recalculated; keep existing link valid.
+		return "", nil
+	}
 	if version != 1 {
 		token, _ = derivePublicPaymentToken(s.publicTokenKey, intentID, version)
 	}
