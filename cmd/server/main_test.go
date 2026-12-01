@@ -78,7 +78,7 @@ func TestRunMigratesWithOwnerThenOpensRuntimeWithoutMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	cipher := testutil.RawMailCipher(t)
-	if err := store.MigrateAndBackfill(ctx, ownerURL, cipher); err != nil {
+	if err := store.MigrateAndBackfill(ctx, ownerURL, cipher, testutil.PublicTokenKey(t)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRole); err != nil {
@@ -113,6 +113,7 @@ func TestRunMigratesWithOwnerThenOpensRuntimeWithoutMigrations(t *testing.T) {
 		RawMailKey:                      []byte(strings.Repeat("k", 32)),
 		RawMailKeyVersion:               "v1",
 		RetentionPollInterval:           time.Hour,
+		PublicTokenKey:                  []byte(strings.Repeat("p", 32)),
 	})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "missing port in address") {
 		t.Fatalf("run() error = %v, want listener startup after successful split database startup", err)
@@ -169,6 +170,7 @@ func TestRunRejectsUnsafeRuntimeBeforeOpeningListeners(t *testing.T) {
 		SMTPAddr:             "not-a-listen-address",
 		RawMailKey:           []byte(strings.Repeat("k", 32)),
 		RawMailKeyVersion:    "v1",
+		PublicTokenKey:       []byte(strings.Repeat("p", 32)),
 	})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "runtime database role") {
 		t.Fatalf("run() error = %v, want unsafe runtime role rejection before listener startup", err)

@@ -153,7 +153,7 @@ func newRestrictedSilentWorkerFixture(t *testing.T) (*store.Store, store.Created
 	runtimeQuery.Set("search_path", schema)
 	runtimeURL.RawQuery = runtimeQuery.Encode()
 	cipher := testutil.RawMailCipher(t)
-	if err := store.MigrateAndBackfill(ctx, ownerURL.String(), cipher); err != nil {
+	if err := store.MigrateAndBackfill(ctx, ownerURL.String(), cipher, testutil.PublicTokenKey(t)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRole); err != nil {
@@ -168,7 +168,7 @@ func newRestrictedSilentWorkerFixture(t *testing.T) (*store.Store, store.Created
 	if _, err := admin.Exec(ctx, `REVOKE UPDATE, DELETE, TRUNCATE ON `+quotedSchema+`.audit_log FROM `+quotedRole); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.NewRuntime(ctx, runtimeURL.String(), cipher)
+	repo, err := store.NewRuntime(ctx, runtimeURL.String(), cipher, testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func newSilentWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

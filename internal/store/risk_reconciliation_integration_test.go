@@ -396,7 +396,7 @@ func TestRiskAndReconciliationTablesEnforceTenantRLS(t *testing.T) {
 	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo := &Store{pool: admin, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: admin, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	type seedResult struct {
 		tenantID, intentID, verificationID, transferID, riskID, reconciliationID string
 	}

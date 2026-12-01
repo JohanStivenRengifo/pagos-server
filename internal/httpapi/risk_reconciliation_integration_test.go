@@ -51,7 +51,7 @@ func TestHTTPRiskReviewAndManualReconciliationWithRealStore(t *testing.T) {
 	if err := store.Migrate(ctx, adminPool); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

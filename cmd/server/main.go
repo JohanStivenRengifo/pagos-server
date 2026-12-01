@@ -46,10 +46,10 @@ func run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := store.MigrateAndBackfill(ctx, cfg.MigrationDatabaseURL, cipher); err != nil {
+	if err := store.MigrateAndBackfill(ctx, cfg.MigrationDatabaseURL, cipher, cfg.PublicTokenKey); err != nil {
 		return err
 	}
-	repo, err := store.NewRuntime(ctx, cfg.DatabaseURL, cipher)
+	repo, err := store.NewRuntime(ctx, cfg.DatabaseURL, cipher, cfg.PublicTokenKey)
 	if err != nil {
 		return err
 	}

@@ -317,6 +317,28 @@ func (s *Server) getPaymentIntent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, paymentIntentDTO(intent))
 }
 
+func (s *Server) revokePublicPaymentLink(w http.ResponseWriter, r *http.Request) {
+	tenantID, ok := requireTenant(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if !validUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid payment intent UUID")
+		return
+	}
+	token, err := s.store.RevokePublicPaymentLink(r.Context(), tenantID, id)
+	if errors.Is(err, store.ErrPaymentIntentNotFound) || errors.Is(err, store.ErrPublicPaymentTokenNotFound) {
+		writeError(w, http.StatusNotFound, "payment intent not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not revoke public payment link")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"payment_intent_id": id, "public_token": token})
+}
+
 func (s *Server) listInboundMessages(w http.ResponseWriter, r *http.Request) {
 	tenantID, ok := requireTenant(w, r)
 	if !ok {

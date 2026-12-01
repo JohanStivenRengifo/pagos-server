@@ -307,7 +307,7 @@ func TestFraudSignalReportsAndThresholdQueryRespectRLS(t *testing.T) {
 	}
 	salt := enableTestFraudNetwork(t, admin)
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	reporters := make([]string, 3)
 	verifications := make([]string, 3)
 	reports := make([]domain.FraudSignal, 3)

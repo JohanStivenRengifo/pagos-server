@@ -25,7 +25,7 @@ func TestWebhookEndpointCreationSerializesExpirationEmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimePool := openRLSRolePool(t, admin)
-	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t)}
+	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	tenant := createWebhookTestTenant(t, fixtureRepo, "expiration-create-race@example.com")
 	intent, err := fixtureRepo.CreatePaymentIntent(ctx, tenant.ID, "expiration-create-race", 100000, time.Hour)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestExpirationTakesTenantLockBeforeLockingPaymentIntents(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimePool := openRLSRolePool(t, admin)
-	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t)}
+	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	tenant := createWebhookTestTenant(t, fixtureRepo, "expiration-lock-order@example.com")
 	intent, err := fixtureRepo.CreatePaymentIntent(ctx, tenant.ID, "expiration-lock-order", 100000, time.Hour)
 	if err != nil {
@@ -163,7 +163,7 @@ func TestWebhookEndpointCreationSerializesReplayAndIncludesNewEndpoint(t *testin
 		t.Fatal(err)
 	}
 	runtimePool := openRLSRolePool(t, admin)
-	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t)}
+	fixtureRepo := &Store{pool: runtimePool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	tenant := createWebhookTestTenant(t, fixtureRepo, "replay-create-race@example.com")
 	original, err := fixtureRepo.CreateWebhookEndpoint(ctx, domain.NewWebhookEndpoint{
 		TenantID: tenant.ID, URL: "https://example.com/original", Secret: "01234567890123456789012345678901",
@@ -262,7 +262,7 @@ func newSingleConnectionWebhookStore(t *testing.T, source *pgxpool.Pool, applica
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
+	return &Store{pool: pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 }
 
 func pauseWebhookCreationBeforeCommit(t *testing.T, admin *pgxpool.Pool, key int64) func() {

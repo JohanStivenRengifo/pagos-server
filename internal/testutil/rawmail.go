@@ -16,3 +16,8 @@ func RawMailCipher(tb TestTB) domain.RawMailCipher {
 	}
 	return cipher
 }
+
+func PublicTokenKey(tb TestTB) []byte {
+	tb.Helper()
+	return bytes.Repeat([]byte{0x50}, 32)
+}

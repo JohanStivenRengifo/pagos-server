@@ -2,9 +2,9 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,13 +32,9 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 		return PaymentIntent{}, errors.New("ttl must not be negative")
 	}
 	now := time.Now().UTC()
-	publicToken, publicTokenHash, err := generatePublicPaymentToken()
-	if err != nil {
-		return PaymentIntent{}, err
-	}
 	createdToken := ""
 	var intent PaymentIntent
-	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var tenantTTLSeconds, tenantGraceSeconds int64
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status, intent_ttl_seconds, grace_window_seconds FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status, &tenantTTLSeconds, &tenantGraceSeconds); err != nil {
@@ -79,13 +75,11 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 			).Scan(paymentIntentDestinations(&candidateIntent)...)
 			if err == nil {
 				intent = candidateIntent
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at)
-					VALUES ($1, $2, $3, $4)`,
-					publicTokenHash[:], tenantID, intent.ID, expiresAt); err != nil {
-					return fmt.Errorf("insert public payment token: %w", err)
+				token, err := s.ensurePublicPaymentToken(ctx, tx, intent.ID, intent.ExpiresAt)
+				if err != nil {
+					return err
 				}
-				createdToken = publicToken
+				createdToken = token
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -107,17 +101,11 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at)
-					VALUES ($1, $2, $3, $4)
-					ON CONFLICT (payment_intent_id) DO UPDATE
-					SET token_hash = EXCLUDED.token_hash,
-					    created_at = now(),
-					    expires_at = EXCLUDED.expires_at`,
-					publicTokenHash[:], tenantID, intent.ID, intent.ExpiresAt); err != nil {
-					return fmt.Errorf("rotate public payment token: %w", err)
+				token, err := s.ensurePublicPaymentToken(ctx, tx, intent.ID, intent.ExpiresAt)
+				if err != nil {
+					return err
 				}
-				createdToken = publicToken
+				createdToken = token
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -278,14 +266,75 @@ func normalizePage(limit, offset int) (int, int) {
 	return limit, offset
 }
 
-func generatePublicPaymentToken() (string, [sha256.Size]byte, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", [sha256.Size]byte{}, fmt.Errorf("generate public payment token: %w", err)
-	}
-	token := hex.EncodeToString(raw[:])
+func derivePublicPaymentToken(key []byte, intentID string, version int) (string, [sha256.Size]byte) {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(intentID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(strconv.Itoa(version)))
+	sum := mac.Sum(nil)
+	token := base64.RawURLEncoding.EncodeToString(sum)
 	hash := sha256.Sum256([]byte(token))
-	return token, hash, nil
+	return token, hash
+}
+
+func (s *Store) ensurePublicPaymentToken(ctx context.Context, tx pgx.Tx, intentID string, expiresAt time.Time) (string, error) {
+	token, hash := derivePublicPaymentToken(s.publicTokenKey, intentID, 1)
+	var version int
+	if err := tx.QueryRow(ctx, `
+		SELECT ensure_public_payment_token($1, $2, $3)`,
+		intentID, hash[:], expiresAt).Scan(&version); err != nil {
+		return "", fmt.Errorf("ensure public payment token: %w", err)
+	}
+	if version != 1 {
+		token, _ = derivePublicPaymentToken(s.publicTokenKey, intentID, version)
+	}
+	return token, nil
+}
+
+func (s *Store) RevokePublicPaymentLink(ctx context.Context, tenantID, intentID string) (string, error) {
+	var token string
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		intent, err := scanPaymentIntent(tx.QueryRow(ctx, `
+			SELECT `+paymentIntentColumns+`
+			FROM payment_intents
+			WHERE tenant_id=$1 AND id=$2`, tenantID, intentID))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrPaymentIntentNotFound
+			}
+			return err
+		}
+		var currentVersion int
+		if err := tx.QueryRow(ctx, `
+			SELECT token_version
+			FROM payment_intent_public_tokens
+			WHERE tenant_id=$1 AND payment_intent_id=$2`, tenantID, intentID).Scan(&currentVersion); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrPublicPaymentTokenNotFound
+			}
+			return fmt.Errorf("read public payment token: %w", err)
+		}
+		nextVersion := currentVersion + 1
+		nextToken, nextHash := derivePublicPaymentToken(s.publicTokenKey, intentID, nextVersion)
+		var returnedVersion int
+		if err := tx.QueryRow(ctx, `
+			SELECT revoke_public_payment_token($1, $2, $3)`,
+			intentID, nextHash[:], intent.ExpiresAt).Scan(&returnedVersion); err != nil {
+			return fmt.Errorf("revoke public payment token: %w", err)
+		}
+		if returnedVersion != nextVersion {
+			return fmt.Errorf("unexpected token version after revoke: got %d want %d", returnedVersion, nextVersion)
+		}
+		if err := writeAuditTx(ctx, tx, tenantID, "public_link_revoked", "payment_intent", intentID, map[string]any{"token_version": nextVersion}); err != nil {
+			return fmt.Errorf("audit public link revoke: %w", err)
+		}
+		token = nextToken
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 func (s *Store) GetPublicPayment(ctx context.Context, token string) (domain.PublicPayment, bool, error) {

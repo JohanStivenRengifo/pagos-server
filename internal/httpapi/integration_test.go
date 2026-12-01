@@ -54,7 +54,7 @@ func TestHTTPIntegrationWithRealStore(t *testing.T) {
 	if _, err := pool.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

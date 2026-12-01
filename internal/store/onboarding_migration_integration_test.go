@@ -78,7 +78,7 @@ func TestOnboardingFixMigrationTrustsLegacyAccountsUnderRestrictedOwnerRole(t *t
 	}
 	applyOnboardingMigration(t, pool, "007_tenant_onboarding.sql")
 
-	repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	legacyAccounts, err := repo.ListTenantAccounts(ctx, legacyTenantID)
 	if err != nil || len(legacyAccounts) != 1 {
 		t.Fatalf("legacy accounts after migration 007 = %+v, %v", legacyAccounts, err)

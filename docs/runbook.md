@@ -15,8 +15,9 @@ retención y verificación) está en
 - Acciones sensibles por rol: reconciliación manual, verificación de cuenta, llaves, auditoría y webhooks quedan restringidas según rol/scope.
 - SSE de intents en `/intents/events` requiere sesión y filtra por tenant; cierra al cancelar el contexto.
 - Página pública `/p/{token}` no requiere autenticación. Solo expone monto, banco/llave/últimos 4, estado y expiración del intent asociado al token.
-- El token público es aleatorio, se almacena como hash SHA-256 y se resuelve por `resolve_public_payment`; no expone datos de pagador ni otros intents.
-- SSE público en `/p/{token}/events` emite solo estado público y se detiene en estados terminales.
+- El token público es determinista: `base64url(HMAC-SHA256(PUBLIC_TOKEN_KEY, intent_id || token_version))`; se almacena solo su hash SHA-256 y se resuelve por `resolve_public_payment`. No expone datos de pagador ni otros intents.
+- Un replay idempotente de `CreatePaymentIntent` recalcula el mismo token (no lo rota). La rotación solo ocurre con la acción explícita "Revocar link", que incrementa `token_version` y queda auditada.
+- SSE público en `/p/{token}/events` emite solo estado público, incluye `retry:`, `id:` por evento, soporta `Last-Event-ID`, envía heartbeat periódico y se detiene en estados terminales.
 
 ## Verificación requerida
 
@@ -32,8 +33,8 @@ docker run --rm -v "${PWD}:/src" -w /src -e CGO_ENABLED=1 -e TEST_DATABASE_URL="
 ## Riesgos residuales
 
 - El fallback de login sin cookie de sesión acepta un token CSRF válido emitido por el store hasta su expiración; el flujo normal con cookie de sesión mantiene la atadura cookie/token.
-- El SSE público ignora errores transitorios de store durante un envío y termina el stream; el cliente puede reconectar al endpoint SSE.
-- El SSE público reporta `expires_at` del intent; el estado `expired` usa `GraceUntil` con fallback a `ExpiresAt`.
-- La repetición idempotente de `CreatePaymentIntent` rota el token público e invalida URLs públicas emitidas previamente para ese intent; es un tradeoff de seguridad documentado.
+- El SSE público cierra el stream ante errores transitorios de store; el cliente reconecta solo usando `retry:` y `Last-Event-ID`.
+- El SSE público reporta `expires_at` y `grace_until` con nombres explícitos. Antes de `ExpiresAt` hay cuenta regresiva; entre `ExpiresAt` y `GraceUntil` el estado visible es "Si ya transferiste, estamos verificando; no vuelvas a pagar"; después de `GraceUntil` el cobro está vencido.
+- La rotación de `PUBLIC_TOKEN_KEY` invalida la capacidad de recalcular tokens deterministas desde el intent; los hashes ya almacenados siguen resolviendo mientras no se revoquen. Rotar requiere coordinar despliegue y, si se desea invalidación masiva, revocar links explícitamente por intent.
 - La UI no reemplaza controles API: las rutas `/v1/*` siguen siendo la superficie programática y mantienen sus propias reglas de auth/scope/rate limit.
 - La revisión de fase completa del controlador sigue pendiente antes de declarar cierre total de Fase 3.

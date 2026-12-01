@@ -34,6 +34,7 @@ type Config struct {
 	RawMailKeyVersion               string
 	RawMailPreviousKeys             map[string][]byte
 	RetentionPollInterval           time.Duration
+	PublicTokenKey                  []byte
 }
 
 func Load() (Config, error) {
@@ -159,6 +160,10 @@ func Load() (Config, error) {
 	}
 	if cfg.RetentionPollInterval <= 0 {
 		return Config{}, errors.New("RETENTION_POLL_INTERVAL must be positive")
+	}
+	cfg.PublicTokenKey = []byte(os.Getenv("PUBLIC_TOKEN_KEY"))
+	if len(cfg.PublicTokenKey) != 32 {
+		return Config{}, errors.New("PUBLIC_TOKEN_KEY must contain exactly 32 bytes")
 	}
 	return cfg, nil
 }

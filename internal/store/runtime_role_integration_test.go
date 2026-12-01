@@ -24,7 +24,7 @@ func TestValidateRuntimeRoleRejectsApplicationTableOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	err := repo.ValidateRuntimeRole(ctx)
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "owns application tables") {
 		t.Fatalf("ValidateRuntimeRole() error = %v, want application table ownership rejection", err)
@@ -78,7 +78,7 @@ func TestValidateRuntimeRoleRejectsInheritedTableOwnerPrivileges(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t)}
+			repo := &Store{pool: fixture.pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 			err := repo.ValidateRuntimeRole(ctx)
 			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "cannot inherit application table owner privileges") {
 				t.Fatalf("ValidateRuntimeRole() error = %v, want inherited owner privilege rejection", err)
@@ -112,7 +112,7 @@ func TestValidateRuntimeRoleRejectsRoleOrDatabaseCreationEscalation(t *testing.T
 				t.Fatal(err)
 			}
 			pool := connectLoginRolePool(t, role, password)
-			repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t)}
+			repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 			err := repo.ValidateRuntimeRole(ctx)
 			if err == nil || !strings.Contains(strings.ToUpper(err.Error()), "CANNOT INHERIT "+attribute) {
 				t.Fatalf("ValidateRuntimeRole() error = %v, want inherited %s rejection", err, attribute)
@@ -158,13 +158,13 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	}
 
 	cipher := testStoreCipher(t)
-	if err := MigrateAndBackfill(ctx, ownerURL, cipher); err != nil {
+	if err := MigrateAndBackfill(ctx, ownerURL, cipher, testPublicTokenKey(t)); err != nil {
 		t.Fatalf("MigrateAndBackfill() error = %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes TO `+quotedRuntime); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
@@ -185,6 +185,15 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.fraud_signal_threshold(text, bytea) TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.ensure_public_payment_token(uuid, bytea, timestamptz) TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.revoke_public_payment_token(uuid, bytea, timestamptz) TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION `+quotedSchema+`.resolve_public_payment(bytea) TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT ON `+quotedSchema+`.retention_plans TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +201,7 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 		t.Fatal(err)
 	}
 
-	repo, err := NewRuntime(ctx, runtimeURL, cipher)
+	repo, err := NewRuntime(ctx, runtimeURL, cipher, testPublicTokenKey(t))
 	if err != nil {
 		t.Fatalf("NewRuntime() error = %v", err)
 	}
@@ -253,7 +262,7 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if err := admin.QueryRow(ctx, `SELECT tgenabled <> 'D' FROM pg_trigger WHERE tgrelid=$1::regclass AND tgname='audit_log_no_update'`, quotedSchema+".audit_log").Scan(&triggerEnabled); err != nil || !triggerEnabled {
 		t.Fatalf("audit trigger enabled after runtime DDL attempt = %t, error:%v", triggerEnabled, err)
 	}
-	if _, err := NewRuntime(ctx, ownerURL, cipher); err == nil || !strings.Contains(strings.ToLower(err.Error()), "owns application tables") {
+	if _, err := NewRuntime(ctx, ownerURL, cipher, testPublicTokenKey(t)); err == nil || !strings.Contains(strings.ToLower(err.Error()), "owns application tables") {
 		t.Fatalf("NewRuntime() with migration owner error = %v, want table owner rejection", err)
 	}
 }

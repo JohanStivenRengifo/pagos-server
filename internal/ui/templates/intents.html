@@ -22,14 +22,23 @@
     <button type="submit">Create intent</button>
   </form>
   <table>
-    <thead><tr><th>ID</th><th>Amount</th><th>Status</th><th>Expires</th></tr></thead>
+    <thead><tr><th>ID</th><th>Amount</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
     <tbody>
-    {{range .Intents}}
+    {{range $.Intents}}
       <tr>
         <td>{{.ID}}</td>
         <td>{{.ExpectedAmountCents}}</td>
         <td>{{.Status}}</td>
         <td>{{.ExpiresAt}}</td>
+        <td>
+          <form method="post" action="/intents" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="revoke_link">
+            <input type="hidden" name="intent_id" value="{{.ID}}">
+            <button type="submit">Revocar link</button>
+          </form>
+        </td>
       </tr>
     {{end}}
     </tbody>

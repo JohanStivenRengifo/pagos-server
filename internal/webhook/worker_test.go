@@ -590,7 +590,7 @@ func newWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant) {
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, databaseURL+separator+"search_path="+schema, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func newRestrictedWorkerFixture(t *testing.T) (*store.Store, store.CreatedTenant
 	query := parsedURL.Query()
 	query.Set("search_path", schema)
 	parsedURL.RawQuery = query.Encode()
-	repo, err := store.New(ctx, parsedURL.String(), testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, parsedURL.String(), testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,7 +38,7 @@ func TestHTTPIdentityLifecycleWithRealStore(t *testing.T) {
 		separator = "&"
 	}
 	testURL := databaseURL + separator + "search_path=" + schema
-	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

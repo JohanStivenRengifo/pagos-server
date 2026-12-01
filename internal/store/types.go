@@ -21,6 +21,7 @@ var (
 	ErrTenantAccountNotFound       = errors.New("tenant account not found")
 	ErrPaymentIntentNotFound       = errors.New("payment intent not found")
 	ErrPaymentIntentNotPending     = errors.New("payment intent is not pending")
+	ErrPublicPaymentTokenNotFound  = errors.New("public payment token not found")
 	ErrInboundMessageNotFound      = errors.New("inbound message not found")
 	ErrTransferNotReconcilable     = errors.New("authentic unmatched or review transfer is required")
 	ErrAccountAlreadyVerified      = errors.New("account is already verified")

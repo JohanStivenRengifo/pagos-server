@@ -10,12 +10,16 @@ import (
 )
 
 type Store struct {
-	pool          *pgxpool.Pool
-	rawMailCipher domain.RawMailCipher
+	pool           *pgxpool.Pool
+	rawMailCipher  domain.RawMailCipher
+	publicTokenKey []byte
 }
 
-func New(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCipher) (*Store, error) {
+func New(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCipher, publicTokenKey []byte) (*Store, error) {
 	if err := validateRawMailCipher(rawMailCipher); err != nil {
+		return nil, err
+	}
+	if err := validatePublicTokenKey(publicTokenKey); err != nil {
 		return nil, err
 	}
 	pool, err := openPool(ctx, databaseURL)
@@ -26,7 +30,7 @@ func New(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCi
 		pool.Close()
 		return nil, err
 	}
-	store := &Store{pool: pool, rawMailCipher: rawMailCipher}
+	store := &Store{pool: pool, rawMailCipher: rawMailCipher, publicTokenKey: append([]byte(nil), publicTokenKey...)}
 	if err := store.encryptLegacyRawMail(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("encrypt legacy raw mail: %w", err)
@@ -36,8 +40,11 @@ func New(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCi
 
 // MigrateAndBackfill prepares the schema with the migration owner and closes that
 // privileged pool before the runtime pool is opened.
-func MigrateAndBackfill(ctx context.Context, migrationDatabaseURL string, rawMailCipher domain.RawMailCipher) error {
+func MigrateAndBackfill(ctx context.Context, migrationDatabaseURL string, rawMailCipher domain.RawMailCipher, publicTokenKey []byte) error {
 	if err := validateRawMailCipher(rawMailCipher); err != nil {
+		return err
+	}
+	if err := validatePublicTokenKey(publicTokenKey); err != nil {
 		return err
 	}
 	pool, err := openPool(ctx, migrationDatabaseURL)
@@ -48,7 +55,7 @@ func MigrateAndBackfill(ctx context.Context, migrationDatabaseURL string, rawMai
 	if err := Migrate(ctx, pool); err != nil {
 		return err
 	}
-	store := &Store{pool: pool, rawMailCipher: rawMailCipher}
+	store := &Store{pool: pool, rawMailCipher: rawMailCipher, publicTokenKey: append([]byte(nil), publicTokenKey...)}
 	if err := store.encryptLegacyRawMail(ctx); err != nil {
 		return fmt.Errorf("encrypt legacy raw mail: %w", err)
 	}
@@ -57,15 +64,18 @@ func MigrateAndBackfill(ctx context.Context, migrationDatabaseURL string, rawMai
 
 // NewRuntime opens only the DML pool. Production must call MigrateAndBackfill
 // with the owner role first; tests can still use New for the combined flow.
-func NewRuntime(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCipher) (*Store, error) {
+func NewRuntime(ctx context.Context, databaseURL string, rawMailCipher domain.RawMailCipher, publicTokenKey []byte) (*Store, error) {
 	if err := validateRawMailCipher(rawMailCipher); err != nil {
+		return nil, err
+	}
+	if err := validatePublicTokenKey(publicTokenKey); err != nil {
 		return nil, err
 	}
 	pool, err := openPool(ctx, databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{pool: pool, rawMailCipher: rawMailCipher}
+	store := &Store{pool: pool, rawMailCipher: rawMailCipher, publicTokenKey: append([]byte(nil), publicTokenKey...)}
 	if err := store.ValidateRuntimeRole(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -76,6 +86,13 @@ func NewRuntime(ctx context.Context, databaseURL string, rawMailCipher domain.Ra
 func validateRawMailCipher(rawMailCipher domain.RawMailCipher) error {
 	if rawMailCipher == nil || rawMailCipher.ActiveKeyVersion() == "" {
 		return fmt.Errorf("raw-mail cipher is required")
+	}
+	return nil
+}
+
+func validatePublicTokenKey(key []byte) error {
+	if len(key) != 32 {
+		return fmt.Errorf("public token key must contain exactly 32 bytes")
 	}
 	return nil
 }

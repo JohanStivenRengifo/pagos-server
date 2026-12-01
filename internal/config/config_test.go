@@ -30,6 +30,7 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("RAW_MAIL_KEY_VERSION", "")
 	t.Setenv("RAW_MAIL_PREVIOUS_KEYS", "")
 	t.Setenv("RETENTION_POLL_INTERVAL", "")
+	t.Setenv("PUBLIC_TOKEN_KEY", strings.Repeat("p", 32))
 }
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
@@ -272,5 +273,30 @@ func TestLoadRequiresStrongAdminToken(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() succeeded with a short ADMIN_TOKEN")
+	}
+}
+
+func TestLoadRequiresPublicTokenKey(t *testing.T) {
+	for _, value := range []string{"", strings.Repeat("p", 31), strings.Repeat("p", 33)} {
+		t.Run("len-"+string(rune('0'+len(value)%10)), func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("PUBLIC_TOKEN_KEY", value)
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() accepted invalid PUBLIC_TOKEN_KEY")
+			}
+		})
+	}
+}
+
+func TestLoadReadsPublicTokenKey(t *testing.T) {
+	setRequiredEnv(t)
+	want := strings.Repeat("x", 32)
+	t.Setenv("PUBLIC_TOKEN_KEY", want)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if string(cfg.PublicTokenKey) != want {
+		t.Fatalf("PublicTokenKey = %q", string(cfg.PublicTokenKey))
 	}
 }

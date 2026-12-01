@@ -100,6 +100,19 @@ func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
+	action := strings.TrimSpace(r.FormValue("action"))
+	if action == "revoke_link" {
+		intentID := strings.TrimSpace(r.FormValue("intent_id"))
+		_, err := s.store.RevokePublicPaymentLink(r.Context(), session.TenantID, intentID)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
+			s.renderPage(w, "Intents", "intentsContent", pageData{Title: "Intents", Session: &session, CSRFToken: session.CSRFToken, Intents: intents, Error: err.Error()})
+			return
+		}
+		http.Redirect(w, r, "/intents", http.StatusSeeOther)
+		return
+	}
 	base, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("base_amount_cents")), 10, 64)
 	expires, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("expires_in_seconds")), 10, 64)
 	if expires == 0 {
@@ -135,23 +148,57 @@ func (s *Server) intentsEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "retry: 2000\n\n")
 	flusher.Flush()
 
-	send := func() {
-		intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
-		payload, _ := json.Marshal(intents)
-		fmt.Fprintf(w, "event: intents\ndata: %s\n\n", payload)
-		flusher.Flush()
+	eventID := 0
+	if last := strings.TrimSpace(r.Header.Get("Last-Event-ID")); last != "" {
+		if n, err := strconv.Atoi(last); err == nil && n >= 0 {
+			eventID = n
+		}
 	}
-	send()
-	ticker := time.NewTicker(time.Second)
+
+	send := func() bool {
+		intents, err := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
+		if err != nil {
+			return false
+		}
+		eventID++
+		payload, _ := json.Marshal(intents)
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: intents\ndata: %s\n\n", eventID, payload); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	sendHeartbeat := func() bool {
+		if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	if !send() {
+		return
+	}
+	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-heartbeat.C:
+			if !sendHeartbeat() {
+				return
+			}
 		case <-ticker.C:
-			send()
+			if !send() {
+				return
+			}
 		}
 	}
 }
@@ -474,12 +521,16 @@ func publicPaymentStatus(pp domain.PublicPayment, now time.Time) string {
 	case "EXPIRED":
 		return "expired"
 	}
-	expiry := pp.Intent.GraceUntil
-	if expiry.IsZero() {
-		expiry = pp.Intent.ExpiresAt
+	graceUntil := pp.Intent.GraceUntil
+	if graceUntil.IsZero() {
+		graceUntil = pp.Intent.ExpiresAt
 	}
-	if pp.Intent.Status == "PENDING" && !expiry.IsZero() && !now.Before(expiry) {
+	if pp.Intent.Status == "PENDING" && !graceUntil.IsZero() && !now.Before(graceUntil) {
 		return "expired"
+	}
+	expiresAt := pp.Intent.ExpiresAt
+	if pp.Intent.Status == "PENDING" && !expiresAt.IsZero() && !now.Before(expiresAt) {
+		return "verifying"
 	}
 	if pp.Intent.ReviewRequired {
 		return "verifying"
@@ -524,33 +575,61 @@ func (s *Server) publicPaymentEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "retry: 2000\n\n")
 	flusher.Flush()
 
+	eventID := 0
+	if last := strings.TrimSpace(r.Header.Get("Last-Event-ID")); last != "" {
+		if n, err := strconv.Atoi(last); err == nil && n >= 0 {
+			eventID = n
+		}
+	}
+
 	send := func() (string, bool) {
-		current, ok, _ := s.store.GetPublicPayment(r.Context(), token)
-		if !ok {
+		current, found, err := s.store.GetPublicPayment(r.Context(), token)
+		if err != nil || !found {
 			return "", false
 		}
+		eventID++
 		status := publicPaymentStatus(current, s.now())
 		payload, _ := json.Marshal(map[string]any{
 			"status":       status,
 			"amount_cents": current.Intent.ExpectedAmountCents,
 			"expires_at":   current.Intent.ExpiresAt,
+			"grace_until":  current.Intent.GraceUntil,
 			"bank_key":     current.BankKey,
 		})
-		fmt.Fprintf(w, "event: status\ndata: %s\n\n", payload)
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: status\ndata: %s\n\n", eventID, payload); err != nil {
+			return "", false
+		}
 		flusher.Flush()
 		return status, true
 	}
-	if status, ok := send(); ok && (status == "paid" || status == "expired") {
+
+	sendHeartbeat := func() bool {
+		if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	status, ok := send()
+	if !ok || status == "paid" || status == "expired" {
 		return
 	}
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-heartbeat.C:
+			if !sendHeartbeat() {
+				return
+			}
 		case <-ticker.C:
 			status, ok := send()
 			if !ok || status == "paid" || status == "expired" {

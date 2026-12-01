@@ -50,7 +50,7 @@ func TestHTTPPhaseTwoReceiptReuseAndRiskPersistenceWithRealStore(t *testing.T) {
 	if err := store.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestHTTPFraudSignalThresholdWithRealStore(t *testing.T) {
 	if err := store.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t))
+	repo, err := store.New(ctx, testURL, testutil.RawMailCipher(t), testutil.PublicTokenKey(t))
 	if err != nil {
 		t.Fatal(err)
 	}

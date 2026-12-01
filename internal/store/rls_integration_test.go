@@ -50,12 +50,12 @@ func TestRLSPreventsCrossTenantReadsAndWritesWithoutTenantFilter(t *testing.T) {
 		FROM pg_class
 		WHERE relnamespace = 'public'::regnamespace
 		  AND relname = ANY($1::text[])`, []string{
-		"tenant_accounts", "payment_intents", "inbound_messages", "gmail_confirmations", "outbox_events",
+		"tenant_accounts", "payment_intents", "inbound_messages", "gmail_confirmations", "outbox_events", "payment_intent_public_tokens",
 	}).Scan(&enabled, &forced); err != nil {
 		t.Fatalf("inspect RLS settings: %v", err)
 	}
-	if enabled != 5 || forced != 5 {
-		t.Fatalf("tables with RLS enabled/forced = %d/%d, want 5/5", enabled, forced)
+	if enabled != 6 || forced != 6 {
+		t.Fatalf("tables with RLS enabled/forced = %d/%d, want 6/6", enabled, forced)
 	}
 
 	attacker := seedRLSTenant(t, admin, "attacker")
@@ -162,7 +162,7 @@ func TestWithTenantTxSetsLocalContextAndHandlesCommitAndRollback(t *testing.T) {
 	}
 	fixture := seedRLSTenant(t, admin, "transaction")
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 
 	if err := repo.withTenantTx(ctx, fixture.tenantID, func(tx pgx.Tx) error {
 		var setting string
@@ -227,7 +227,7 @@ func TestTenantStoreOperationsWorkUnderRLS(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 
 	tenantA, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "rls-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
@@ -315,7 +315,7 @@ func TestIngestBankMessageDedupeIndexesAreTenantScoped(t *testing.T) {
 		t.Fatalf("clean test database: %v", err)
 	}
 	rlsPool := openRLSRolePool(t, admin)
-	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: rlsPool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	tenantA, err := repo.CreateTenant(ctx, NewTenant{
 		RegisteredEmail: "dedupe-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com",
 	})
@@ -378,7 +378,7 @@ func TestValidateRuntimeRoleAcceptsNonBypassRole(t *testing.T) {
 	if err := Migrate(ctx, admin); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t)}
+	repo := &Store{pool: openRLSRolePool(t, admin), rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	if err := repo.ValidateRuntimeRole(ctx); err != nil {
 		t.Fatalf("ValidateRuntimeRole() error = %v", err)
 	}
@@ -390,7 +390,7 @@ func TestValidateRuntimeRoleRejectsUnsafeRoles(t *testing.T) {
 			ctx := context.Background()
 			admin := openTestPool(t)
 			role, password := createUnsafeLoginRole(t, admin, attribute)
-			repo := &Store{pool: connectLoginRolePool(t, role, password), rawMailCipher: testStoreCipher(t)}
+			repo := &Store{pool: connectLoginRolePool(t, role, password), rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 			err := repo.ValidateRuntimeRole(ctx)
 			if err == nil {
 				t.Fatalf("ValidateRuntimeRole() accepted %s role", attribute)
@@ -467,7 +467,7 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant schema usage: %v", err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries, tenant_silent_state, retention_plans, tenant_api_rate_windows, verification_requests, receipt_hashes TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON tenants, tenant_accounts, payment_intents, inbound_messages, gmail_confirmations, outbox_events, users, memberships, api_keys, inbound_addresses, account_verification_challenges, webhook_endpoints, webhook_deliveries, tenant_silent_state, retention_plans, tenant_api_rate_windows, verification_requests, receipt_hashes, payment_intent_public_tokens TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant table privileges: %v", err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON audit_log TO `+pgx.Identifier{role}.Sanitize()); err != nil {
@@ -490,6 +490,15 @@ func openRLSRolePool(t *testing.T, admin *pgxpool.Pool) *pgxpool.Pool {
 	}
 	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION fraud_signal_threshold(text, bytea) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatalf("grant fraud signal threshold function privilege: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION ensure_public_payment_token(uuid, bytea, timestamptz) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant ensure public payment token privilege: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION revoke_public_payment_token(uuid, bytea, timestamptz) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant revoke public payment token privilege: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT EXECUTE ON FUNCTION resolve_public_payment(bytea) TO `+pgx.Identifier{role}.Sanitize()); err != nil {
+		t.Fatalf("grant resolve public payment privilege: %v", err)
 	}
 
 	var superuser, bypassRLS bool
@@ -567,4 +576,65 @@ func queryUnfilteredIDs(ctx context.Context, tx pgx.Tx, table string) ([]string,
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+
+func TestRLSPaymentIntentPublicTokensIsolation(t *testing.T) {
+	ctx := context.Background()
+	admin := openTestPool(t)
+	if err := Migrate(ctx, admin); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if _, err := admin.Exec(ctx, `TRUNCATE outbox_events, gmail_confirmations, inbound_messages, payment_intent_public_tokens, payment_intents, tenant_accounts, tenants RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("clean test database: %v", err)
+	}
+	attacker := seedRLSTenant(t, admin, "attacker")
+	victim := seedRLSTenant(t, admin, "victim")
+	hashA := sha256.Sum256([]byte("token-a"))
+	hashB := sha256.Sum256([]byte("token-b"))
+	if _, err := admin.Exec(ctx, `INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at, token_version) VALUES ($1,$2,$3,now()+interval '1 hour',1)`, hashA[:], attacker.tenantID, attacker.intentID); err != nil {
+		t.Fatalf("insert attacker token: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `INSERT INTO payment_intent_public_tokens (token_hash, tenant_id, payment_intent_id, expires_at, token_version) VALUES ($1,$2,$3,now()+interval '1 hour',1)`, hashB[:], victim.tenantID, victim.intentID); err != nil {
+		t.Fatalf("insert victim token: %v", err)
+	}
+	rlsPool := openRLSRolePool(t, admin)
+	var count int
+	if err := rlsPool.QueryRow(ctx, `SELECT count(*) FROM payment_intent_public_tokens`).Scan(&count); err != nil {
+		t.Fatalf("unfiltered read: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("unfiltered row count = %d, want 0", count)
+	}
+	tx, err := rlsPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, attacker.tenantID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM payment_intent_public_tokens`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("attacker visible count = %d, want 1", count)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE payment_intent_public_tokens SET token_version=token_version+1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("updated rows = %d, want 1", tag.RowsAffected())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var victimVersion int
+	if err := admin.QueryRow(ctx, `SELECT token_version FROM payment_intent_public_tokens WHERE tenant_id=$1`, victim.tenantID).Scan(&victimVersion); err != nil {
+		t.Fatal(err)
+	}
+	if victimVersion != 1 {
+		t.Fatalf("victim token_version=%d, want 1", victimVersion)
+	}
 }

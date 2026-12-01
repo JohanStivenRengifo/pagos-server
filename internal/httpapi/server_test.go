@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,6 +59,9 @@ type fakeStore struct {
 	lastVerificationRequest      domain.VerificationRequest
 	lastVerificationPolicy       domain.VerificationPolicy
 	publicPayments               map[string]domain.PublicPayment
+	publicPaymentGetCalls        int
+	publicPaymentErrAt           int
+	publicPaymentErr             error
 	riskPolicy                   domain.RiskPolicy
 	riskPolicyErr                error
 	lastRiskPolicyTenant         string
@@ -187,6 +191,10 @@ func (f *fakeStore) GetPaymentIntent(_ context.Context, tenantID, id string) (st
 }
 
 func (f *fakeStore) GetPublicPayment(_ context.Context, token string) (domain.PublicPayment, bool, error) {
+	f.publicPaymentGetCalls++
+	if f.publicPaymentErr != nil && f.publicPaymentErrAt > 0 && f.publicPaymentGetCalls == f.publicPaymentErrAt {
+		return domain.PublicPayment{}, false, f.publicPaymentErr
+	}
 	if f.publicPayments == nil {
 		f.publicPayments = make(map[string]domain.PublicPayment)
 	}
@@ -205,6 +213,31 @@ func (f *fakeStore) GetPublicPayment(_ context.Context, token string) (domain.Pu
 		}
 	}
 	return domain.PublicPayment{}, false, nil
+}
+
+func (f *fakeStore) RevokePublicPaymentLink(_ context.Context, tenantID, intentID string) (string, error) {
+	if f.publicPayments == nil {
+		f.publicPayments = make(map[string]domain.PublicPayment)
+	}
+	newToken := "revoked-token-" + intentID
+	for tok, pp := range f.publicPayments {
+		if pp.Intent.ID == intentID && pp.Intent.TenantID == tenantID {
+			delete(f.publicPayments, tok)
+			pp.Intent.PublicToken = newToken
+			f.publicPayments[newToken] = pp
+			if intent, ok := f.intents[intentID]; ok {
+				intent.PublicToken = newToken
+				f.intents[intentID] = intent
+			}
+			return newToken, nil
+		}
+	}
+	if intent, ok := f.intents[intentID]; ok && intent.TenantID == tenantID {
+		intent.PublicToken = newToken
+		f.intents[intentID] = intent
+		return newToken, nil
+	}
+	return "", fmt.Errorf("not found")
 }
 
 func (f *fakeStore) ListPaymentIntents(_ context.Context, tenantID string, _, _ int) ([]store.PaymentIntent, error) {

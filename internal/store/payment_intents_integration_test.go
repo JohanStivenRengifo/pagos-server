@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"pagos/internal/domain"
 	"pagos/internal/testutil"
 )
@@ -33,7 +37,7 @@ func newTestStore(t *testing.T) *Store {
 		WHERE singleton`); err != nil {
 		t.Fatalf("reset fraud signal network: %v", err)
 	}
-	return &Store{pool: pool, rawMailCipher: testutil.RawMailCipher(t)}
+	return &Store{pool: pool, rawMailCipher: testutil.RawMailCipher(t), publicTokenKey: testPublicTokenKey(t)}
 }
 
 func TestCreateTenantStoresOnlySecretHashes(t *testing.T) {
@@ -176,7 +180,7 @@ func TestCreatePaymentIntentExhausts99Candidates(t *testing.T) {
 	}
 }
 
-func TestCreatePaymentIntentIdempotentReplayRotatesPublicToken(t *testing.T) {
+func TestCreatePaymentIntentIdempotentReplayReturnsSamePublicToken(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
@@ -209,19 +213,16 @@ func TestCreatePaymentIntentIdempotentReplayRotatesPublicToken(t *testing.T) {
 	if replay.PublicToken == "" {
 		t.Fatal("expected public token on idempotent replay")
 	}
-	if replay.PublicToken == first.PublicToken {
-		t.Fatal("expected replay to rotate public token")
+	if replay.PublicToken != first.PublicToken {
+		t.Fatalf("expected replay to return same public token, got %q and %q", replay.PublicToken, first.PublicToken)
 	}
 
-	if _, found, err := store.GetPublicPayment(ctx, first.PublicToken); err != nil || found {
-		t.Fatalf("old token should be invalid after rotation: found=%v err=%v", found, err)
-	}
-	pp2, found, err := store.GetPublicPayment(ctx, replay.PublicToken)
+	pp2, found, err := store.GetPublicPayment(ctx, first.PublicToken)
 	if err != nil || !found {
-		t.Fatalf("GetPublicPayment(replayed token) = %+v, %v, %v", pp2, found, err)
+		t.Fatalf("GetPublicPayment(same token after replay) = %+v, %v, %v", pp2, found, err)
 	}
 	if pp2.Intent.ID != first.ID {
-		t.Fatalf("rotated token intent id=%q want %q", pp2.Intent.ID, first.ID)
+		t.Fatalf("token intent id=%q want %q", pp2.Intent.ID, first.ID)
 	}
 }
 
@@ -253,4 +254,154 @@ func TestGetPublicPaymentIncludesReviewRequired(t *testing.T) {
 		t.Fatalf("bad token lookup = found=%v err=%v", found, err)
 	}
 	_ = domain.PaymentIntent{}
+}
+
+
+func TestPublicPaymentTokenGrantsPreventCrossTenantCreation(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenantA, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantB, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "b@example.com", AccountSuffix: "9876", AccountKey: "3000000001", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentA, err := store.CreatePaymentIntent(ctx, tenantA.ID, "order-a", 100000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("attacker-token"))
+
+	t.Run("unprivileged role cannot create token", func(t *testing.T) {
+		role := fmt.Sprintf("pagos_nopriv_%d", time.Now().UnixNano())
+		password := role + "_pw"
+		quoted := pgx.Identifier{role}.Sanitize()
+		if _, err := store.pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = store.pool.Exec(context.Background(), `DROP ROLE IF EXISTS `+quoted)
+		})
+		if _, err := store.pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+quoted); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ConnConfig.User = role
+		cfg.ConnConfig.Password = password
+		cfg.MaxConns = 1
+		cfg.MinConns = 0
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantA.ID); err != nil {
+			t.Fatal(err)
+		}
+		err = tx.QueryRow(ctx, `SELECT public.ensure_public_payment_token($1,$2,$3)`, intentA.ID, hash[:], intentA.ExpiresAt).Scan(new(int))
+		if err == nil {
+			t.Fatal("unprivileged role was able to create public token")
+		}
+	})
+
+	t.Run("runtime role in other tenant context cannot create token for foreign intent", func(t *testing.T) {
+		role := fmt.Sprintf("pagos_runtime_cross_%d", time.Now().UnixNano())
+		password := role + "_pw"
+		quoted := pgx.Identifier{role}.Sanitize()
+		if _, err := store.pool.Exec(ctx, `CREATE ROLE `+quoted+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = store.pool.Exec(context.Background(), `DROP ROLE IF EXISTS `+quoted)
+		})
+		if _, err := store.pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO `+quoted); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.pool.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON payment_intent_public_tokens, payment_intents TO `+quoted); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.pool.Exec(ctx, `GRANT EXECUTE ON FUNCTION ensure_public_payment_token(uuid, bytea, timestamptz) TO `+quoted); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.ConnConfig.User = role
+		cfg.ConnConfig.Password = password
+		cfg.MaxConns = 1
+		cfg.MinConns = 0
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantB.ID); err != nil {
+			t.Fatal(err)
+		}
+		err = tx.QueryRow(ctx, `SELECT public.ensure_public_payment_token($1,$2,$3)`, intentA.ID, hash[:], intentA.ExpiresAt).Scan(new(int))
+		if err == nil {
+			t.Fatal("runtime role in other tenant context created token for foreign intent")
+		}
+	})
+}
+
+
+func TestRevokePublicPaymentLinkInvalidatesPreviousToken(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.CreatePaymentIntent(ctx, tenant.ID, "order-1", 100000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.PublicToken == "" {
+		t.Fatal("expected public token")
+	}
+	oldToken := intent.PublicToken
+	newToken, err := store.RevokePublicPaymentLink(ctx, tenant.ID, intent.ID)
+	if err != nil {
+		t.Fatalf("RevokePublicPaymentLink() error = %v", err)
+	}
+	if newToken == "" || newToken == oldToken {
+		t.Fatalf("expected new token different from old, got old=%q new=%q", oldToken, newToken)
+	}
+	if _, found, err := store.GetPublicPayment(ctx, oldToken); err != nil || found {
+		t.Fatalf("old token should be invalid: found=%v err=%v", found, err)
+	}
+	pp, found, err := store.GetPublicPayment(ctx, newToken)
+	if err != nil || !found {
+		t.Fatalf("new token should resolve: %+v found=%v err=%v", pp, found, err)
+	}
+	if pp.Intent.ID != intent.ID {
+		t.Fatalf("resolved intent=%q want %q", pp.Intent.ID, intent.ID)
+	}
+
+	var action string
+	var version int
+	err = store.pool.QueryRow(ctx, `SELECT action, (diff->>'token_version')::int FROM audit_log WHERE tenant_id=$1 AND action='public_link_revoked' ORDER BY created_at DESC LIMIT 1`, tenant.ID).Scan(&action, &version)
+	if err != nil {
+		t.Fatalf("query audit: %v", err)
+	}
+	if action != "public_link_revoked" || version < 2 {
+		t.Fatalf("audit action=%q version=%d", action, version)
+	}
 }

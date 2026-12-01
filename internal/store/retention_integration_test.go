@@ -30,6 +30,11 @@ func testStoreCipher(t *testing.T) domain.RawMailCipher {
 	return retentionTestCipher(t, "v1", map[string][]byte{"v1": retentionTestKey(0x42)})
 }
 
+func testPublicTokenKey(t *testing.T) []byte {
+	t.Helper()
+	return bytes.Repeat([]byte{0x50}, 32)
+}
+
 func retentionTestKey(seed byte) []byte {
 	key := make([]byte, 32)
 	for i := range key {
@@ -147,7 +152,7 @@ func TestStoreEncryptsLegacyRawMailWhenOpened(t *testing.T) {
 	})
 
 	cipher := retentionTestCipher(t, "v1", map[string][]byte{"v1": retentionTestKey(0x42)})
-	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), cipher)
+	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), cipher, testPublicTokenKey(t))
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -179,7 +184,7 @@ func TestStoreEncryptsEmptyLegacyRawMail(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), testStoreCipher(t))
+	reopened, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), testStoreCipher(t), testPublicTokenKey(t))
 	if err != nil {
 		t.Fatalf("New() could not finish empty legacy backfill: %v", err)
 	}
@@ -221,7 +226,7 @@ func TestStoreOpenWaitsForLegacyRawEncryptionLock(t *testing.T) {
 	opened := make(chan openResult, 1)
 	cipher := testStoreCipher(t)
 	go func() {
-		store, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), cipher)
+		store, err := New(ctx, os.Getenv("TEST_DATABASE_URL"), cipher, testPublicTokenKey(t))
 		opened <- openResult{repo: store, err: err}
 	}()
 	var early *openResult
@@ -283,7 +288,7 @@ func TestRawMailKeyRotationUsesOldKeyAndWritesActiveVersion(t *testing.T) {
 	}
 
 	v2 := retentionTestCipher(t, "v2", map[string][]byte{"v1": retentionTestKey(0x42), "v2": retentionTestKey(2)})
-	rotated := &Store{pool: repo.pool, rawMailCipher: v2}
+	rotated := &Store{pool: repo.pool, rawMailCipher: v2, publicTokenKey: testPublicTokenKey(t)}
 	count, err := rotated.RotateRawMailKeys(ctx, tenant.ID, 100)
 	if err != nil || count != 2 {
 		t.Fatalf("RotateRawMailKeys() = %d, %v, want 2", count, err)
@@ -361,7 +366,7 @@ func TestRawMailRotationFailureLeavesEveryCiphertextUnchanged(t *testing.T) {
 	}
 
 	v2 := retentionTestCipher(t, "v2", map[string][]byte{"v1": retentionTestKey(0x42), "v2": retentionTestKey(2)})
-	rotated := &Store{pool: repo.pool, rawMailCipher: v2}
+	rotated := &Store{pool: repo.pool, rawMailCipher: v2, publicTokenKey: testPublicTokenKey(t)}
 	if _, err := rotated.RotateRawMailKeys(ctx, tenant.ID, 100); !errors.Is(err, domain.ErrInvalidRawMailCiphertext) {
 		t.Fatalf("RotateRawMailKeys() error = %v, want invalid ciphertext", err)
 	}
@@ -648,7 +653,7 @@ func TestRetentionOperationsEnforceTenantRLS(t *testing.T) {
 	if _, err := adminRepo.pool.Exec(ctx, `UPDATE inbound_messages SET received_at=$1::timestamptz WHERE tenant_id IN ($2, $3)`, now.Add(-2*time.Minute), tenantA.ID, tenantB.ID); err != nil {
 		t.Fatal(err)
 	}
-	app := &Store{pool: openRLSRolePool(t, adminRepo.pool), rawMailCipher: testStoreCipher(t)}
+	app := &Store{pool: openRLSRolePool(t, adminRepo.pool), rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
 	if result, err := app.DeletePayerData(ctx, tenantA.ID, messagesB[0].PayerID); err != nil || result.DeletedMessages != 0 {
 		t.Fatalf("cross-tenant payer deletion = %+v, %v", result, err)
 	}
@@ -679,7 +684,7 @@ func TestRetentionJobPurgesExpiredRawEvenWhenRotationKeyIsMissing(t *testing.T) 
 		t.Fatal(err)
 	}
 	withoutOldKey := retentionTestCipher(t, "v2", map[string][]byte{"v2": retentionTestKey(2)})
-	rotated := &Store{pool: repo.pool, rawMailCipher: withoutOldKey}
+	rotated := &Store{pool: repo.pool, rawMailCipher: withoutOldKey, publicTokenKey: testPublicTokenKey(t)}
 	job, err := retention.NewJob(rotated, retention.Config{PollInterval: time.Hour, BatchSize: 100, TenantLimit: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -708,7 +713,7 @@ func TestRetentionJobRunOnceRotatesAndPurgesRealMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	v2 := retentionTestCipher(t, "v2", map[string][]byte{"v1": retentionTestKey(0x42), "v2": retentionTestKey(2)})
-	rotated := &Store{pool: repo.pool, rawMailCipher: v2}
+	rotated := &Store{pool: repo.pool, rawMailCipher: v2, publicTokenKey: testPublicTokenKey(t)}
 	job, err := retention.NewJob(rotated, retention.Config{PollInterval: time.Hour, BatchSize: 100, TenantLimit: 100})
 	if err != nil {
 		t.Fatal(err)

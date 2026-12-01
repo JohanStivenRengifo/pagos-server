@@ -100,6 +100,7 @@ GRANT SELECT, INSERT, UPDATE ON
     tenants,
     tenant_accounts,
     payment_intents,
+    payment_intent_public_tokens,
     inbound_messages,
     gmail_confirmations,
     outbox_events,
@@ -120,6 +121,9 @@ GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO pagos_runti
 GRANT SELECT ON fraud_signal_network_config TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON fraud_signal_consents, fraud_signal_reports TO pagos_runtime;
 GRANT EXECUTE ON FUNCTION fraud_signal_threshold(text, bytea) TO pagos_runtime;
+GRANT EXECUTE ON FUNCTION ensure_public_payment_token(uuid, bytea, timestamptz) TO pagos_runtime;
+GRANT EXECUTE ON FUNCTION revoke_public_payment_token(uuid, bytea, timestamptz) TO pagos_runtime;
+GRANT EXECUTE ON FUNCTION resolve_public_payment(bytea) TO pagos_runtime;
 
 GRANT SELECT, INSERT ON audit_log TO pagos_runtime;
 GRANT SELECT ON retention_plans TO pagos_runtime;

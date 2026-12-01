@@ -58,7 +58,7 @@ func newQuotaTestStore(t *testing.T) (*Store, *pgxpool.Pool, string) {
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate() error = %v", err)
 	}
-	return &Store{pool: pool}, admin, schema
+	return &Store{pool: pool, publicTokenKey: testPublicTokenKey(t)}, admin, schema
 }
 
 func createQuotaTenant(t *testing.T, repo *Store, name string) string {
@@ -177,7 +177,7 @@ func TestConsumeAPIRateLimitEnforcesTenantRLS(t *testing.T) {
 	tenantA := createQuotaTenant(t, repo, "rls-a")
 	tenantB := createQuotaTenant(t, repo, "rls-b")
 	rlsPool := newQuotaRLSRolePool(t, admin, schema)
-	restricted := &Store{pool: rlsPool}
+	restricted := &Store{pool: rlsPool, publicTokenKey: testPublicTokenKey(t)}
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
 	for _, tenantID := range []string{tenantA, tenantB} {
