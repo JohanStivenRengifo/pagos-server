@@ -96,6 +96,10 @@ func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
 	if !s.checkCSRF(w, r, session) {
 		return
 	}
+	if !hasScope(session.Scopes, domain.ScopeIntentsWrite) && !hasScope(session.Scopes, domain.ScopeAdmin) {
+		s.uiForbidden(w)
+		return
+	}
 	base, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("base_amount_cents")), 10, 64)
 	expires, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("expires_in_seconds")), 10, 64)
 	if expires == 0 {
@@ -234,6 +238,10 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.checkCSRF(w, r, session) {
+		return
+	}
+	if !hasScope(session.Scopes, domain.ScopeIntentsWrite) && !hasScope(session.Scopes, domain.ScopeAdmin) {
+		s.uiForbidden(w)
 		return
 	}
 	amount, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("amount_cents")), 10, 64)

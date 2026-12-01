@@ -254,3 +254,66 @@ func TestUIAccessibilityBasicsPresent(t *testing.T) {
 		}
 	}
 }
+
+func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+
+	// viewer/read-only session (ScopeIntentsRead only, RoleViewer via key-only login)
+	readCookie, readCSRF := uiLogin(t, handler, "key-read")
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+	}{
+		{
+			name: "intents",
+			path: "/intents",
+			body: "csrf_token=" + readCSRF + "&_csrf=" + readCSRF + "&base_amount_cents=100001&expires_in_seconds=3600&idempotency_key=ui-readonly-intent",
+		},
+		{
+			name: "verifier",
+			path: "/verifier",
+			body: "csrf_token=" + readCSRF + "&_csrf=" + readCSRF + "&payment_intent_id=33333333-3333-4333-8333-333333333333&amount_cents=100001&payer_name=Test&transfer_at=2026-01-01T00:00:00Z",
+		},
+	} {
+		t.Run("read_only_forbidden_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Cookie", readCookie)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// authorized write session (ScopeIntentsWrite) should still succeed
+	writeCookie, writeCSRF := uiLogin(t, handler, "key-write")
+
+	intentsForm := "csrf_token=" + writeCSRF + "&_csrf=" + writeCSRF + "&base_amount_cents=100001&expires_in_seconds=3600&idempotency_key=ui-write-intent"
+	intentsReq := httptest.NewRequest(http.MethodPost, "/intents", strings.NewReader(intentsForm))
+	intentsReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	intentsReq.Header.Set("Cookie", writeCookie)
+	intentsRec := httptest.NewRecorder()
+	handler.ServeHTTP(intentsRec, intentsReq)
+	if intentsRec.Code != http.StatusSeeOther {
+		t.Fatalf("intents write status=%d body=%s", intentsRec.Code, intentsRec.Body.String())
+	}
+	if loc := intentsRec.Header().Get("Location"); loc != "/intents" {
+		t.Fatalf("intents write location=%q", loc)
+	}
+
+	verifierForm := "csrf_token=" + writeCSRF + "&_csrf=" + writeCSRF + "&payment_intent_id=33333333-3333-4333-8333-333333333333&amount_cents=100001&payer_name=Test&transfer_at=2026-01-01T00:00:00Z"
+	verifierReq := httptest.NewRequest(http.MethodPost, "/verifier", strings.NewReader(verifierForm))
+	verifierReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	verifierReq.Header.Set("Cookie", writeCookie)
+	verifierRec := httptest.NewRecorder()
+	handler.ServeHTTP(verifierRec, verifierReq)
+	if verifierRec.Code != http.StatusOK {
+		t.Fatalf("verifier write status=%d body=%s", verifierRec.Code, verifierRec.Body.String())
+	}
+	if !strings.Contains(verifierRec.Body.String(), "verification complete") {
+		t.Fatalf("verifier write body missing success: %s", verifierRec.Body.String())
+	}
+}
