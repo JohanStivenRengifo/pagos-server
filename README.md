@@ -202,6 +202,32 @@ Administración:
 
 Todas las consultas filtran por el tenant autenticado. La lista de mensajes devuelve resúmenes sin el correo crudo; `GET /v1/inbound-messages/{id}` incluye la evidencia completa mientras no haya vencido.
 
+## Interfaz web (Fase 3)
+
+Panel server-rendered (`html/template` + `embed`, sin build frontend) con sesión
+`HttpOnly; Secure; SameSite=Lax`, CSRF en POST y CSP estricta.
+
+Rutas autenticadas:
+
+- `GET /login`, `POST /login`, `POST /logout`
+- `GET /`, `/dashboard`, `/home`
+- `GET|POST /intents` y `GET /intents/events` (SSE por tenant)
+- `GET|POST /review`
+- `GET|POST /verifier`
+- `GET|POST /onboarding`
+- `GET|POST /keys` (OWNER/ADMIN)
+- `GET|POST /webhooks` (`webhooks:manage` o OWNER/ADMIN)
+- `GET /audit` (OWNER/ADMIN)
+
+Página pública no autenticada:
+
+- `GET /p/{token}` (aliases `/pay`, `/payment`, `/public`)
+- `GET /p/{token}/events` (SSE de estado público)
+
+La página pública solo muestra monto, banco, llave/cuenta enmascarada, estado y
+expiración. No expone datos de pagador ni otros intents. Incluye el aviso:
+“No envíes pantallazos; el pago se confirma solo”.
+
 ## Conciliación manual
 
 Un administrador del tenant puede asignar una transferencia auténtica `UNMATCHED`
@@ -489,4 +515,4 @@ están en [el runbook de verificación](docs/runbooks/phase-1-operations.md#veri
 
 - Probar `bancolombia/1` con una muestra real redactada de la plantilla del banco. El parser es conservador y no reconoce formatos no etiquetados.
 - Terminar TLS en un proxy inverso para HTTP y configurar MX/PTR/firewall para SMTP.
-- Añadir el flujo de resolución manual de revisiones.
+- Endurecer el flujo manual de revisión en UI (filtros, paginación, contexto adicional y trazabilidad operativa más rica).

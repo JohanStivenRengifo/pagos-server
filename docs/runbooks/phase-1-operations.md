@@ -1,7 +1,8 @@
-# Runbook operativo — Fase 1 multi-tenant
+# Runbook operativo — Fase 1/3
 
 Este runbook acompaña la configuración de `README.md`. Describe identidad,
-permisos, valores operativos y verificaciones de la rama `phase-1-multi-tenant`.
+permisos, valores operativos, interfaz Fase 3 y verificaciones. La rama
+`phase-3-interface` incluye la base aceptada de Fase 2.
 No sustituye los procedimientos de despliegue, respaldo ni respuesta a incidentes
 de la organización.
 
@@ -309,6 +310,43 @@ Supervisión y respuesta:
 El job de retención procesa un lote por tenant en cada ciclo. Un backlog grande
 necesita varios ciclos; ajusta el intervalo y vigila la edad del crudo pendiente.
 La purga conserva importes, estados, hashes, referencias, pseudónimos y auditoría.
+
+## Interfaz Fase 3
+
+La interfaz server-rendered usa `html/template` + `embed` y no requiere build
+frontend. Todas las respuestas UI incluyen CSP estricta (`script-src 'none'`),
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
+same-origin` y `Cache-Control: no-store`.
+
+### Sesiones y CSRF
+
+- Login crea sesión en cookie `pagos_session`: `HttpOnly; Secure; SameSite=Lax`.
+- Los POST de UI requieren token CSRF válido (`csrf_token`/`_csrf`/`csrf`).
+- Logout invalida la sesión del servidor y limpia la cookie.
+- Los handlers autenticados de dashboard redirigen a `/login` cuando no hay sesión.
+
+### Pantallas y roles
+
+- `/intents`, `/review`, `/verifier`, `/onboarding`: disponibles para sesiones autenticadas; acciones sensibles requieren rol adecuado.
+- `/keys`, `/audit`: requieren `OWNER`/`ADMIN` (o sesión con scope admin equivalente).
+- `/webhooks`: requiere `webhooks:manage` o rol `OWNER`/`ADMIN`.
+- Reconciliación manual y verificación de cuenta exigen `OWNER`/`ADMIN`.
+
+### Página pública
+
+- `/p/{token}` y aliases `/pay|/payment|/public/{token}` son no autenticados.
+- Solo muestran monto, banco, llave/cuenta enmascarada, estado y expiración.
+- No exponen datos de pagador, IDs internos sensibles ni otros intents.
+- Incluye mensaje explícito: “No envíes pantallazos; el pago se confirma solo”.
+- SSE público `/p/{token}/events` emite estado público y termina en `paid`/`expired`.
+
+### Riesgos residuales Fase 3
+
+- Login fallback sin cookie de sesión acepta token CSRF emitido por store hasta expirar.
+- SSE público termina ante error transitorio de lectura; el cliente debe reconectar.
+- El payload SSE público incluye `expires_at` del intent; la semántica de expiración usa grace.
+- Replay idempotente de intent rota el token público e invalida URLs anteriores.
+- Cierre total de fase pendiente de revisión whole-phase del controlador.
 
 ## Verificación
 

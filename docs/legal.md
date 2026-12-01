@@ -83,3 +83,12 @@ el operador registre la aprobación, los términos vigentes coincidan con
 `terms_version`, la sal se haya provisionado de forma segura y las pruebas de
 consentimiento, umbral, expiración, disputa y retiro se hayan ejecutado en el
 entorno de despliegue.
+
+## Página pública de pago (Fase 3)
+
+La página pública `/p/{token}` muestra únicamente instrucciones de pago del intent
+asociado (monto, banco, llave/cuenta enmascarada, estado y expiración) y un aviso
+de no enviar pantallazos. No expone datos de pagador, mensajes inbound, otros
+intents ni información de tenant. El token público es impredecible y se almacena
+solo como hash. Cualquier cambio futuro que agregue datos personales a esta
+superficie debe pasar por revisión legal/privacidad antes de desplegarse.

@@ -1,0 +1,256 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"pagos/internal/domain"
+)
+
+func TestUIDashboardScreensRequireAuthentication(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	paths := []string{
+		"/", "/dashboard", "/home",
+		"/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit",
+	}
+	for _, path := range paths {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("path=%s status=%d want redirect", path, rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); loc != "/login" {
+			t.Fatalf("path=%s location=%q", path, loc)
+		}
+	}
+}
+
+func TestUIDashboardScreensRenderForAuthenticatedUser(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, handler, "key-a")
+	cases := []struct {
+		path    string
+		markers []string
+	}{
+		{path: "/", markers: []string{`class="skip-link"`, `href="#main"`, `id="main"`, `Dashboard`, `Signed in as`}},
+		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Payment intents`, `<label for="base_amount_cents">`, `name="csrf_token"`}},
+		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Review`, `<label for="intent_id">`, `name="csrf_token"`}},
+		{path: "/verifier", markers: []string{`class="skip-link"`, `id="main"`, `Receipt verifier`, `<label for="payment_intent_id">`, `name="csrf_token"`}},
+		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Gmail confirmation code`, `name="csrf_token"`}},
+		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `API keys`, `<label for="name">`, `name="csrf_token"`}},
+		{path: "/webhooks", markers: []string{`class="skip-link"`, `id="main"`, `Webhooks`, `<label for="url">`, `name="csrf_token"`}},
+		{path: "/audit", markers: []string{`class="skip-link"`, `id="main"`, `Audit log`}},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("Cookie", cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("path=%s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, want := range tc.markers {
+			if !strings.Contains(body, want) {
+				t.Fatalf("path=%s missing %q", tc.path, want)
+			}
+		}
+		if rec.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("path=%s missing CSP", tc.path)
+		}
+	}
+}
+
+func TestUIDashboardRoleRestrictions(t *testing.T) {
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+
+	// cashier should not access admin-only pages
+	cashierCookie, cashierCSRF := uiLogin(t, handler, "key-cashier")
+	for _, path := range []string{"/keys", "/audit"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Cookie", cashierCookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("cashier GET %s status=%d", path, rec.Code)
+		}
+	}
+	// cashier should not reconcile review
+	form := "csrf_token=" + cashierCSRF + "&_csrf=" + cashierCSRF + "&action=reconcile&intent_id=i&inbound_id=m&reason=r"
+	req := httptest.NewRequest(http.MethodPost, "/review", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", cashierCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier reconcile status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// viewer without webhooks:manage scope should not access webhooks
+	viewerCookie, _ := uiLogin(t, handler, "key-read")
+	req = httptest.NewRequest(http.MethodGet, "/webhooks", nil)
+	req.Header.Set("Cookie", viewerCookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer GET /webhooks status=%d", rec.Code)
+	}
+
+	// webhooks:manage scope key can access webhooks
+	whCookie, _ := uiLogin(t, handler, "key-webhooks")
+	req = httptest.NewRequest(http.MethodGet, "/webhooks", nil)
+	req.Header.Set("Cookie", whCookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("webhooks scope GET /webhooks status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// owner can access admin pages
+	ownerCookie, _ := uiLogin(t, handler, "key-owner")
+	for _, path := range []string{"/keys", "/audit", "/webhooks"} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Cookie", ownerCookie)
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("owner GET %s status=%d", path, rec.Code)
+		}
+	}
+}
+
+func TestUIDashboardPostRoutesRequireCSRF(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, handler, "key-a")
+
+	cases := []struct {
+		path string
+		body string
+	}{
+		{path: "/intents", body: "base_amount_cents=100&expires_in_seconds=3600&idempotency_key=k"},
+		{path: "/review", body: "action=reconcile&intent_id=i&inbound_id=m&reason=r"},
+		{path: "/verifier", body: "payment_intent_id=i&amount_cents=1&payer_name=p&transfer_at=2026-01-01T00:00:00Z"},
+		{path: "/onboarding", body: "action=verify_account&account_id=a"},
+		{path: "/keys", body: "action=create&name=n"},
+		{path: "/webhooks", body: "url=https://example.com&secret=secret12345678901234567890123456789012&event_types=payment_intent.matched"},
+		{path: "/logout", body: ""},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Cookie", cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("path=%s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestUIIntentsSSETenantIsolation(t *testing.T) {
+	fake := newFakeStore()
+	// add intent for tenant B
+	fake.intents["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"] = domain.PaymentIntent{
+		ID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", TenantID: "22222222-2222-4222-8222-222222222222",
+		ExpectedAmountCents: 999999, Status: "PENDING",
+		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), GraceUntil: time.Now().Add(2 * time.Hour),
+	}
+	handler := New(fake, "admin-token-1234567890123456789012")
+	cookieA, _ := uiLogin(t, handler, "key-a")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/intents/events", nil).WithContext(ctx)
+	req.Header.Set("Cookie", cookieA)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE handler did not stop on context cancel")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: intents") {
+		t.Fatalf("missing intents event: %s", body)
+	}
+	if strings.Contains(body, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb") || strings.Contains(body, "999999") {
+		t.Fatalf("tenant A SSE leaked tenant B data: %s", body)
+	}
+	if !strings.Contains(body, "33333333-3333-4333-8333-333333333333") {
+		t.Fatalf("tenant A SSE missing own intent: %s", body)
+	}
+}
+
+func TestUIIntentsSSERequiresAuthentication(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/intents/events", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d", rec.Code)
+	}
+}
+
+func TestPublicPaymentSSENoPayerLeak(t *testing.T) {
+	fake := newFakeStore()
+	token := "safe-sse-token"
+	fake.publicPayments[token] = domain.PublicPayment{
+		Intent: domain.PaymentIntent{
+			ID: "33333333-3333-4333-8333-333333333333", TenantID: "11111111-1111-4111-8111-111111111111",
+			ExpectedAmountCents: 100001, Status: "PAID",
+			CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), GraceUntil: time.Now().Add(2 * time.Hour),
+			MatchedMessageID: "secret-msg", ReviewReason: "secret-reason",
+		},
+		Bank: "BANCOLOMBIA", AccountLast4: "4321", BankKey: "3000000000",
+	}
+	handler := New(fake, "admin-token-1234567890123456789012")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/p/"+token+"/events", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { handler.ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("SSE handler did not stop")
+	}
+	body := rec.Body.String()
+	for _, leak := range []string{"secret-msg", "secret-reason", "payer", "Payer", "raw_message", "tenant_id"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("SSE leaked %q: %s", leak, body)
+		}
+	}
+	if !strings.Contains(body, `"status":"paid"`) {
+		t.Fatalf("missing status: %s", body)
+	}
+}
+
+func TestUIAccessibilityBasicsPresent(t *testing.T) {
+	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, handler, "key-a")
+	pages := []string{"/", "/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit"}
+	for _, path := range pages {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Cookie", cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("path=%s status=%d", path, rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{`lang="en"`, `name="viewport"`, `class="skip-link"`, `id="main"`, `tabindex="-1"`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("path=%s missing a11y marker %q", path, want)
+			}
+		}
+	}
+}
