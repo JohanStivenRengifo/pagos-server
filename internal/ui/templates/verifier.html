@@ -1,6 +1,6 @@
 {{define "verifierContent"}}
 <section class="card">
-  <h1>Receipt verifier</h1>
+  <h1>Verificador de comprobantes</h1>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
   {{if .VerificationResult}}<p role="status">Verification: {{.VerificationResult.Status}} {{.VerificationResult.Reason}}</p>{{end}}

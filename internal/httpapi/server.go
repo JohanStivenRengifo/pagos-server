@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	personauth "pagos/internal/auth"
 	"pagos/internal/domain"
 	"pagos/internal/observability"
 	"pagos/internal/ui"
@@ -50,6 +51,7 @@ type APIStore interface {
 	RotateAPIKey(ctx context.Context, tenantID, keyID string) (domain.CreatedAPIKey, error)
 	RevokeAPIKey(ctx context.Context, tenantID, keyID string) error
 	ListAudit(ctx context.Context, tenantID string, limit, offset int) ([]domain.AuditEntry, error)
+	AppendAudit(ctx context.Context, entry domain.AuditEntry) error
 	CreateWebhookEndpoint(ctx context.Context, input domain.NewWebhookEndpoint) (domain.CreatedWebhookEndpoint, error)
 	ListWebhookEndpoints(ctx context.Context, tenantID string) ([]domain.WebhookEndpoint, error)
 	GetWebhookEndpoint(ctx context.Context, tenantID, endpointID string) (domain.WebhookEndpoint, bool, error)
@@ -57,6 +59,24 @@ type APIStore interface {
 	GetWebhookEvent(ctx context.Context, tenantID, eventID string) (domain.WebhookEvent, bool, error)
 	ReplayWebhookEvent(ctx context.Context, tenantID, eventID string) (int, error)
 	DeletePayerData(ctx context.Context, tenantID, payerID string) (domain.PayerDeletionResult, error)
+	// Auth (person OTP + persistent sessions)
+	CreateOTPChallenge(ctx context.Context, email, codeHashHex string, expiresAt, now time.Time, requestIP string, maxAttempts int) (domain.OTPChallenge, error)
+	GetLatestActiveOTPChallenge(ctx context.Context, email string, now time.Time) (domain.OTPChallenge, bool, error)
+	IncrementOTPAttempt(ctx context.Context, challengeID string, now time.Time) (domain.OTPChallenge, error)
+	ConsumeOTPChallenge(ctx context.Context, challengeID string, now time.Time) error
+	InvalidateOTPChallenges(ctx context.Context, email string, now time.Time) error
+	CountRecentOTPChallenges(ctx context.Context, kind, value string, since time.Time) (int, error)
+	RecordOTPRateLimitHit(ctx context.Context, kind, value string, windowStart time.Time) error
+	CreatePersonSession(ctx context.Context, session domain.PersonSession, rawTokenHash [32]byte) (domain.PersonSession, error)
+	GetPersonSessionByTokenHash(ctx context.Context, tokenHash [32]byte, now time.Time) (domain.PersonSession, bool, error)
+	TouchPersonSession(ctx context.Context, sessionID string, now time.Time, inactivityExpiresAt time.Time) error
+	RotatePersonSessionToken(ctx context.Context, sessionID string, newTokenHash [32]byte, newCSRF string, now time.Time, inactivityExpiresAt, absoluteExpiresAt time.Time, activeTenantID, activeUserID string, activeRole domain.Role, activeScopes []domain.Scope) (domain.PersonSession, error)
+	UpdatePersonSessionActiveTenant(ctx context.Context, sessionID string, tenantID, userID string, role domain.Role, scopes []domain.Scope, newTokenHash [32]byte, newCSRF string, now time.Time, inactivityExpiresAt, absoluteExpiresAt time.Time) (domain.PersonSession, error)
+	RevokePersonSession(ctx context.Context, sessionID string, reason string, now time.Time) error
+	RevokeAllPersonSessions(ctx context.Context, email string, reason string, now time.Time) (int, error)
+	ListPersonSessions(ctx context.Context, email string, now time.Time) ([]domain.PersonSession, error)
+	FindUserMembershipsByEmail(ctx context.Context, email string) ([]domain.PersonMembership, error)
+	EnsurePersonForEmail(ctx context.Context, email string) (domain.PersonIdentity, error)
 }
 
 type SilentTenantMetricsSource interface {
@@ -78,7 +98,8 @@ type Server struct {
 	silentMetrics        SilentTenantMetricsSource
 	silentPolicy         domain.SilentTenantPolicy
 	now                  func() time.Time
-	sessions             *ui.SessionStore
+	mailer               domain.Mailer
+	auth                 *personauth.Service
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
@@ -86,13 +107,13 @@ func New(store APIStore, adminToken string, metrics ...*observability.MailMetric
 }
 
 func NewWithVerificationRange(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) http.Handler {
-	return newServer(store, adminToken, minAmountCents, maxAmountCents, metrics...).routes()
+	return newServer(store, adminToken, minAmountCents, maxAmountCents, nil, metrics...).routes()
 }
 
 func NewWithVerificationWindow(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
 	verificationWindow time.Duration, metrics ...*observability.MailMetrics,
 ) http.Handler {
-	server := newServer(store, adminToken, minAmountCents, maxAmountCents, metrics...)
+	server := newServer(store, adminToken, minAmountCents, maxAmountCents, nil, metrics...)
 	if verificationWindow > 0 {
 		server.verificationWindow = verificationWindow
 	}
@@ -101,9 +122,9 @@ func NewWithVerificationWindow(store APIStore, adminToken string, minAmountCents
 
 func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
 	mailMetrics *observability.MailMetrics, silentMetrics SilentTenantMetricsSource, silentPolicy domain.SilentTenantPolicy,
-	verificationWindow ...time.Duration,
+	mailer domain.Mailer, verificationWindow ...time.Duration,
 ) http.Handler {
-	server := newServer(store, adminToken, minAmountCents, maxAmountCents, mailMetrics)
+	server := newServer(store, adminToken, minAmountCents, maxAmountCents, mailer, mailMetrics)
 	server.silentMetrics = silentMetrics
 	server.silentPolicy = silentPolicy
 	if len(verificationWindow) > 0 && verificationWindow[0] > 0 {
@@ -112,15 +133,20 @@ func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents
 	return server.routes()
 }
 
-func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, metrics ...*observability.MailMetrics) *Server {
+func NewWithPersonAuth(store APIStore, adminToken string, mailer domain.Mailer, metrics ...*observability.MailMetrics) http.Handler {
+	return newServer(store, adminToken, 100, 9999, mailer, metrics...).routes()
+}
+
+func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, mailer domain.Mailer, metrics ...*observability.MailMetrics) *Server {
 	server := &Server{
 		store: store, adminToken: adminToken, verificationMinCents: minAmountCents,
 		verificationMaxCents: maxAmountCents, verificationWindow: defaultVerificationWindow, now: time.Now,
+		mailer: mailer,
 	}
 	if len(metrics) > 0 {
 		server.metrics = metrics[0]
 	}
-	server.sessions = ui.NewSessionStore(server.now)
+	server.auth = personauth.NewService(store, mailer, server.now)
 	return server
 }
 
@@ -128,8 +154,12 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(ui.StaticFS()))))
 	mux.HandleFunc("GET /login", s.loginPage)
-	mux.HandleFunc("POST /login", s.loginSubmit)
+	mux.HandleFunc("POST /login", s.loginRequestOTP)
+	mux.HandleFunc("POST /login/verify", s.loginVerifyOTP)
 	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("POST /logout/all", s.logoutAll)
+	mux.HandleFunc("GET /sessions", s.sessionsPage)
+	mux.HandleFunc("POST /sessions/select-business", s.selectBusiness)
 	mux.HandleFunc("GET /{$}", s.homePage)
 	mux.HandleFunc("GET /dashboard", s.homePage)
 	mux.HandleFunc("GET /home", s.homePage)

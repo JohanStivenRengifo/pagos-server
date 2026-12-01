@@ -22,7 +22,7 @@ func TestSilentTenantMetricsEndpointRequiresAdminAndReturnsPersistedCounters(t *
 	}}
 	admin := "admin-token-1234567890123456789012"
 	policy := domain.DefaultSilentTenantPolicy()
-	handler := NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, source, policy)
+	handler := NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, source, policy, nil)
 
 	for _, token := range []string{"", "wrong", "key-a"} {
 		response := request(t, handler, http.MethodGet, "/v1/admin/silent-tenants", token, "")
@@ -52,13 +52,13 @@ func TestSilentTenantMetricsEndpointHandlesUnavailableAndFailedStore(t *testing.
 	fake := newFakeStore()
 	admin := "admin-token-1234567890123456789012"
 	policy := domain.DefaultSilentTenantPolicy()
-	handler := NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, nil, policy)
+	handler := NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, nil, policy, nil)
 	if response := request(t, handler, http.MethodGet, "/v1/admin/silent-tenants", admin, ""); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil source status = %d", response.Code)
 	}
 
 	source := &stubSilentMetricsStore{err: errors.New("database credentials must not leak")}
-	handler = NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, source, policy)
+	handler = NewWithOperationalMetrics(fake, admin, 100, 9999, fake.metrics, source, policy, nil)
 	response := request(t, handler, http.MethodGet, "/v1/admin/silent-tenants", admin, "")
 	if response.Code != http.StatusInternalServerError || response.Body.String() != "{\"error\":\"could not read silent tenant metrics\"}\n" {
 		t.Fatalf("failed source status=%d body=%s", response.Code, response.Body.String())

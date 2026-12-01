@@ -49,7 +49,7 @@ func (f *fakeStore) ConsumeAPIRateLimit(_ context.Context, tenantID string, limi
 }
 
 func rateLimitHandler(fake *fakeStore, now *time.Time) http.Handler {
-	server := newServer(fake, "admin-token-1234567890123456789012", 100, 9999)
+	server := newServer(fake, "admin-token-1234567890123456789012", 100, 9999, nil)
 	server.now = func() time.Time { return *now }
 	return server.routes()
 }

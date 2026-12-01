@@ -1,0 +1,53 @@
+﻿{{define "sessionsContent"}}
+<section class="card">
+  <h1>Sesiones activas</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <p>Sesión actual marcada. Puedes cerrar todas las sesiones si sospechas que alguien más entró.</p>
+  <form method="post" action="/logout/all">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <button type="submit">Cerrar todas mis sesiones</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Negocio activo</h2>
+  {{if .Memberships}}
+  <form method="post" action="/sessions/select-business">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="field">
+      <label for="tenant_id">Selecciona negocio</label>
+      <select id="tenant_id" name="tenant_id">
+        {{range .Memberships}}
+        <option value="{{.TenantID}}" {{if eq $.ActiveTenantID .TenantID}}selected{{end}}>{{.TenantName}} ({{.Role}})</option>
+        {{end}}
+      </select>
+    </div>
+    <button type="submit">Cambiar negocio activo</button>
+  </form>
+  {{else}}
+  <p>No tienes negocios activos todavía.</p>
+  {{end}}
+</section>
+<section class="card">
+  <h2>Sesiones</h2>
+  {{if .Sessions}}
+  <table>
+    <thead><tr><th>Última actividad</th><th>IP</th><th>Dispositivo</th><th>Actual</th></tr></thead>
+    <tbody>
+    {{range .Sessions}}
+      <tr>
+        <td>{{.LastActivityAt}}</td>
+        <td>{{.IP}}</td>
+        <td>{{.UserAgent}}</td>
+        <td>{{if .Current}}Sí{{else}}No{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>No hay sesiones activas.</p>
+  {{end}}
+</section>
+{{end}}

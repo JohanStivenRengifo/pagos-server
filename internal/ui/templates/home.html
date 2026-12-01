@@ -1,17 +1,18 @@
 {{define "homeContent"}}
 <section class="card">
-  <h1>Dashboard</h1>
-  <p>Signed in as {{.Session.Role}}.</p>
-  <p>Tenant: {{.Session.TenantID}}</p>
-  <nav aria-label="Dashboard">
+  <h1>Panel</h1>
+  <p>Ingresaste como {{.Session.Role}}.</p>
+  <p>Negocio: {{.Session.TenantID}}</p>
+  <nav aria-label="Panel">
     <ul>
-      <li><a href="/intents">Intents</a></li>
-      <li><a href="/review">Review</a></li>
-      <li><a href="/verifier">Verifier</a></li>
+      <li><a href="/intents">Cobros</a></li>
+      <li><a href="/review">Revisión</a></li>
+      <li><a href="/verifier">Verificador</a></li>
       <li><a href="/onboarding">Onboarding</a></li>
-      <li><a href="/keys">API keys</a></li>
+      <li><a href="/keys">Llaves API</a></li>
       <li><a href="/webhooks">Webhooks</a></li>
-      <li><a href="/audit">Audit</a></li>
+      <li><a href="/audit">Auditoría</a></li>
+      <li><a href="/sessions">Sesiones</a></li>
     </ul>
   </nav>
 </section>

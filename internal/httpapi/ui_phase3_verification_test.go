@@ -30,20 +30,21 @@ func TestUIDashboardScreensRequireAuthentication(t *testing.T) {
 }
 
 func TestUIDashboardScreensRenderForAuthenticatedUser(t *testing.T) {
-	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
-	cookie, _ := uiLogin(t, handler, "key-a")
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, fake, "key-a")
 	cases := []struct {
 		path    string
 		markers []string
 	}{
-		{path: "/", markers: []string{`class="skip-link"`, `href="#main"`, `id="main"`, `Dashboard`, `Signed in as`}},
-		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Payment intents`, `<label for="base_amount_cents">`, `name="csrf_token"`}},
-		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Review`, `<label for="intent_id">`, `name="csrf_token"`}},
-		{path: "/verifier", markers: []string{`class="skip-link"`, `id="main"`, `Receipt verifier`, `<label for="payment_intent_id">`, `name="csrf_token"`}},
-		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Gmail confirmation code`, `name="csrf_token"`}},
-		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `API keys`, `<label for="name">`, `name="csrf_token"`}},
+		{path: "/", markers: []string{`class="skip-link"`, `href="#main"`, `id="main"`, `Panel`, `Ingresaste como`}},
+		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Cobros`, `<label for="base_amount_cents">`, `name="csrf_token"`}},
+		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Revisión`, `<label for="intent_id">`, `name="csrf_token"`}},
+		{path: "/verifier", markers: []string{`class="skip-link"`, `id="main"`, `Verificador de comprobantes`, `<label for="payment_intent_id">`, `name="csrf_token"`}},
+		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Código de confirmación de Gmail`, `name="csrf_token"`}},
+		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `Llaves API`, `<label for="name">`, `name="csrf_token"`}},
 		{path: "/webhooks", markers: []string{`class="skip-link"`, `id="main"`, `Webhooks`, `<label for="url">`, `name="csrf_token"`}},
-		{path: "/audit", markers: []string{`class="skip-link"`, `id="main"`, `Audit log`}},
+		{path: "/audit", markers: []string{`class="skip-link"`, `id="main"`, `Registro de auditoría`}},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -70,7 +71,7 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 	handler := New(fake, "admin-token-1234567890123456789012")
 
 	// cashier should not access admin-only pages
-	cashierCookie, cashierCSRF := uiLogin(t, handler, "key-cashier")
+	cashierCookie, cashierCSRF := uiLogin(t, fake, "key-cashier")
 	for _, path := range []string{"/keys", "/audit"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Cookie", cashierCookie)
@@ -92,7 +93,7 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 	}
 
 	// viewer without webhooks:manage scope should not access webhooks
-	viewerCookie, _ := uiLogin(t, handler, "key-read")
+	viewerCookie, _ := uiLogin(t, fake, "key-read")
 	req = httptest.NewRequest(http.MethodGet, "/webhooks", nil)
 	req.Header.Set("Cookie", viewerCookie)
 	rec = httptest.NewRecorder()
@@ -102,7 +103,7 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 	}
 
 	// webhooks:manage scope key can access webhooks
-	whCookie, _ := uiLogin(t, handler, "key-webhooks")
+	whCookie, _ := uiLogin(t, fake, "key-webhooks")
 	req = httptest.NewRequest(http.MethodGet, "/webhooks", nil)
 	req.Header.Set("Cookie", whCookie)
 	rec = httptest.NewRecorder()
@@ -112,7 +113,7 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 	}
 
 	// owner can access admin pages
-	ownerCookie, _ := uiLogin(t, handler, "key-owner")
+	ownerCookie, _ := uiLogin(t, fake, "key-owner")
 	for _, path := range []string{"/keys", "/audit", "/webhooks"} {
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Cookie", ownerCookie)
@@ -125,8 +126,9 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 }
 
 func TestUIDashboardPostRoutesRequireCSRF(t *testing.T) {
-	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
-	cookie, _ := uiLogin(t, handler, "key-a")
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, fake, "key-a")
 
 	cases := []struct {
 		path string
@@ -161,7 +163,7 @@ func TestUIIntentsSSETenantIsolation(t *testing.T) {
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), GraceUntil: time.Now().Add(2 * time.Hour),
 	}
 	handler := New(fake, "admin-token-1234567890123456789012")
-	cookieA, _ := uiLogin(t, handler, "key-a")
+	cookieA, _ := uiLogin(t, fake, "key-a")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
@@ -235,8 +237,9 @@ func TestPublicPaymentSSENoPayerLeak(t *testing.T) {
 }
 
 func TestUIAccessibilityBasicsPresent(t *testing.T) {
-	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
-	cookie, _ := uiLogin(t, handler, "key-a")
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, fake, "key-a")
 	pages := []string{"/", "/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit"}
 	for _, path := range pages {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -247,7 +250,7 @@ func TestUIAccessibilityBasicsPresent(t *testing.T) {
 			t.Fatalf("path=%s status=%d", path, rec.Code)
 		}
 		body := rec.Body.String()
-		for _, want := range []string{`lang="en"`, `name="viewport"`, `class="skip-link"`, `id="main"`, `tabindex="-1"`} {
+		for _, want := range []string{`lang="es-CO"`, `name="viewport"`, `class="skip-link"`, `id="main"`, `tabindex="-1"`} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("path=%s missing a11y marker %q", path, want)
 			}
@@ -256,10 +259,11 @@ func TestUIAccessibilityBasicsPresent(t *testing.T) {
 }
 
 func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
-	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
 
 	// viewer/read-only session (ScopeIntentsRead only, RoleViewer via key-only login)
-	readCookie, readCSRF := uiLogin(t, handler, "key-read")
+	readCookie, readCSRF := uiLogin(t, fake, "key-read")
 	for _, tc := range []struct {
 		name string
 		path string
@@ -289,7 +293,7 @@ func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
 	}
 
 	// authorized write session (ScopeIntentsWrite) should still succeed
-	writeCookie, writeCSRF := uiLogin(t, handler, "key-write")
+	writeCookie, writeCSRF := uiLogin(t, fake, "key-write")
 
 	intentsForm := "csrf_token=" + writeCSRF + "&_csrf=" + writeCSRF + "&base_amount_cents=100001&expires_in_seconds=3600&idempotency_key=ui-write-intent"
 	intentsReq := httptest.NewRequest(http.MethodPost, "/intents", strings.NewReader(intentsForm))

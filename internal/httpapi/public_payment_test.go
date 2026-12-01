@@ -33,7 +33,7 @@ func TestPublicPaymentPageUnauthenticatedAndAccessible(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`lang="en"`,
+		`lang="es-CO"`,
 		`name="viewport"`,
 		`class="skip-link"`,
 		`href="#main"`,

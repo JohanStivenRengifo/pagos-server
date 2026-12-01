@@ -1,6 +1,6 @@
 {{define "keysContent"}}
 <section class="card">
-  <h1>API keys</h1>
+  <h1>Llaves API</h1>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
   {{if .CreatedKey}}<p role="status">New key secret: {{.CreatedKey.Secret}}</p>{{end}}

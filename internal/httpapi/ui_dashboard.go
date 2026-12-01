@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -58,15 +57,6 @@ func (s *Server) parseFormOr400(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, session ui.Session) bool {
-	token := firstNonEmpty(r.FormValue("csrf_token"), r.FormValue("_csrf"), r.FormValue("csrf"))
-	if subtle.ConstantTimeCompare([]byte(token), []byte(session.CSRFToken)) == 1 {
-		return true
-	}
-	w.WriteHeader(http.StatusForbidden)
-	s.renderPage(w, "Forbidden", "homeContent", pageData{Title: "Forbidden", Session: &session, CSRFToken: session.CSRFToken, Error: "Invalid or missing CSRF token"})
-	return false
-}
 
 // --- Intents ---
 

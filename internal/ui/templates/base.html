@@ -1,6 +1,6 @@
 {{define "base"}}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es-CO">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,19 +9,20 @@
   {{block "head" .}}{{end}}
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
   <header class="site-header">
-    <nav aria-label="Primary">
+    <nav aria-label="Principal">
       <strong>Pagos</strong>
       {{if .Session}}
+        <a href="/sessions">Sesiones</a>
         <span class="role">{{.Session.Role}}</span>
         <form method="post" action="/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{.Session.CSRFToken}}">
           <input type="hidden" name="_csrf" value="{{.Session.CSRFToken}}">
-          <button type="submit">Log out</button>
+          <button type="submit">Cerrar sesión</button>
         </form>
       {{else}}
-        <a href="/login">Log in</a>
+        <a href="/login">Ingresar</a>
       {{end}}
     </nav>
   </header>

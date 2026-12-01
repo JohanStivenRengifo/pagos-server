@@ -35,6 +35,11 @@ type Config struct {
 	RawMailPreviousKeys             map[string][]byte
 	RetentionPollInterval           time.Duration
 	PublicTokenKey                  []byte
+	MailSMTPHost                    string
+	MailSMTPPort                    int
+	MailSMTPUsername                string
+	MailSMTPPassword                string
+	MailFrom                        string
 }
 
 func Load() (Config, error) {
@@ -164,6 +169,18 @@ func Load() (Config, error) {
 	cfg.PublicTokenKey = []byte(os.Getenv("PUBLIC_TOKEN_KEY"))
 	if len(cfg.PublicTokenKey) != 32 {
 		return Config{}, errors.New("PUBLIC_TOKEN_KEY must contain exactly 32 bytes")
+	}
+	cfg.MailSMTPHost = strings.TrimSpace(os.Getenv("MAIL_SMTP_HOST"))
+	mailPort, err := envInt64("MAIL_SMTP_PORT", 587)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.MailSMTPPort = int(mailPort)
+	cfg.MailSMTPUsername = os.Getenv("MAIL_SMTP_USERNAME")
+	cfg.MailSMTPPassword = os.Getenv("MAIL_SMTP_PASSWORD")
+	cfg.MailFrom = strings.TrimSpace(os.Getenv("MAIL_FROM"))
+	if cfg.MailSMTPPort < 1 || cfg.MailSMTPPort > 65535 {
+		return Config{}, errors.New("MAIL_SMTP_PORT must be between 1 and 65535")
 	}
 	return cfg, nil
 }

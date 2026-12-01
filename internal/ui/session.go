@@ -18,6 +18,7 @@ type Session struct {
 	CSRFToken string
 	ExpiresAt time.Time
 	CreatedAt time.Time
+	Email     string
 }
 
 type SessionStore struct {

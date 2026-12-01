@@ -15,6 +15,7 @@ import (
 	"pagos/internal/domain"
 	"pagos/internal/httpapi"
 	"pagos/internal/inbound"
+	mailpkg "pagos/internal/mail"
 	"pagos/internal/retention"
 	"pagos/internal/silent"
 	"pagos/internal/store"
@@ -142,10 +143,35 @@ func run(ctx context.Context, cfg config.Config) error {
 	smtpServer.WriteTimeout = 30 * time.Second
 	smtpServer.ErrorLog = log.Default()
 
+	var mailer domain.Mailer
+	if cfg.MailSMTPHost != "" && cfg.MailFrom != "" {
+		mailer = mailpkg.NewSMTPMailer(mailpkg.SMTPConfig{
+			Host:     cfg.MailSMTPHost,
+			Port:     cfg.MailSMTPPort,
+			Username: cfg.MailSMTPUsername,
+			Password: cfg.MailSMTPPassword,
+			From:     cfg.MailFrom,
+		})
+	}
+	mailWorker := mailpkg.NewWorker(repo, mailer)
+	mailCtx, cancelMail := context.WithCancel(ctx)
+	mailDone := make(chan struct{})
+	defer func() {
+		cancelMail()
+		if err := waitForWorker(mailDone, 5*time.Second); err != nil {
+			log.Printf("mail worker did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(mailDone)
+		if err := mailWorker.Run(mailCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
 	httpServer := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewWithOperationalMetrics(repo, cfg.AdminToken, cfg.VerificationMinCents,
-			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy(),
+			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy(), mailer,
 			time.Duration(cfg.VerificationWindowMinutes)*time.Minute),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -161,12 +187,14 @@ func run(ctx context.Context, cfg config.Config) error {
 		cancelWorker()
 		cancelDetector()
 		cancelRetention()
+		cancelMail()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
 	case err := <-errCh:
 		cancelWorker()
 		cancelDetector()
 		cancelRetention()
+		cancelMail()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err
 	}

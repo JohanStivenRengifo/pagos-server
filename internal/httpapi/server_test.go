@@ -92,6 +92,11 @@ type fakeStore struct {
 	rateWindows                  map[string]fakeRateWindow
 	rateLimitCalls               int
 	rateLimitErr                 error
+	// auth
+	otpChallenges     []domain.OTPChallenge
+	personSessions    map[[32]byte]domain.PersonSession
+	sessionsByID      map[string]domain.PersonSession
+	authRateCounts    map[string]int
 }
 
 func newFakeStore() *fakeStore {
@@ -135,6 +140,9 @@ func newFakeStore() *fakeStore {
 		webhookEvents:    make(map[string][]domain.WebhookEvent),
 		publicPayments:   make(map[string]domain.PublicPayment),
 		rateWindows:      make(map[string]fakeRateWindow),
+		personSessions:   make(map[[32]byte]domain.PersonSession),
+		sessionsByID:     make(map[string]domain.PersonSession),
+		authRateCounts:   make(map[string]int),
 	}
 }
 
