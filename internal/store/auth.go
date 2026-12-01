@@ -82,23 +82,38 @@ func (s *Store) GetLatestActiveOTPChallenge(ctx context.Context, email string, n
 	return c, true, nil
 }
 
-func (s *Store) IncrementOTPAttempt(ctx context.Context, challengeID string, now time.Time) (domain.OTPChallenge, error) {
+func (s *Store) RegisterFailedOTPAttempt(ctx context.Context, challengeID string, now time.Time) (domain.OTPChallenge, bool, error) {
 	var c domain.OTPChallenge
 	var hashOut []byte
+	applied := false
 	err := s.withAuthSystemTx(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			UPDATE otp_challenges
 			SET attempt_count = attempt_count + 1
 			WHERE id=$1
+			  AND consumed_at IS NULL
+			  AND expires_at > $2
+			  AND attempt_count < max_attempts
 			RETURNING id, email, code_hash, created_at, expires_at, consumed_at, attempt_count, max_attempts, request_ip`,
-			challengeID,
+			challengeID, now.UTC(),
 		).Scan(&c.ID, &c.Email, &hashOut, &c.CreatedAt, &c.ExpiresAt, &c.ConsumedAt, &c.AttemptCount, &c.MaxAttempts, &c.RequestIP)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		applied = true
+		return nil
 	})
 	if err != nil {
-		return domain.OTPChallenge{}, err
+		return domain.OTPChallenge{}, false, err
+	}
+	if !applied {
+		return domain.OTPChallenge{}, false, nil
 	}
 	copy(c.CodeHash[:], hashOut)
-	return c, nil
+	return c, true, nil
 }
 
 func (s *Store) ConsumeOTPChallenge(ctx context.Context, challengeID string, now time.Time) error {
@@ -146,18 +161,7 @@ func (s *Store) CountRecentOTPChallenges(ctx context.Context, kind, value string
 	return count, err
 }
 
-func (s *Store) RecordOTPRateLimitHit(ctx context.Context, kind, value string, windowStart time.Time) error {
-	kind = strings.TrimSpace(kind)
-	value = strings.ToLower(strings.TrimSpace(value))
-	return s.withAuthSystemTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO otp_rate_limits (kind, value, window_start, count)
-			VALUES ($1, $2, $3, 1)
-			ON CONFLICT (kind, value, window_start) DO UPDATE SET count = otp_rate_limits.count + 1`,
-			kind, value, windowStart.UTC())
-		return err
-	})
-}
+
 
 func (s *Store) CreatePersonSession(ctx context.Context, session domain.PersonSession, rawTokenHash [32]byte) (domain.PersonSession, error) {
 	csrf := strings.TrimSpace(session.CSRFToken)

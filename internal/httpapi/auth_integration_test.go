@@ -412,3 +412,90 @@ func TestAuthUIRejectsAPIKeyLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthSelectBusinessPreservesAbsoluteExpiry(t *testing.T) {
+	repo, handler, mailer, admin := setupAuthTest(t)
+	email := "multi@example.com"
+	tenant1, _ := createTenantAndOwner(t, repo, handler, admin, email)
+	resp2 := request(t, handler, http.MethodPost, "/v1/admin/tenants", admin,
+		`{"registered_email":"other@example.com","account_suffix":"1234","account_key":"3000000001","inbound_domain":"in2.example.com"}`)
+	if resp2.Code != http.StatusCreated { t.Fatalf("tenant2 status=%d body=%s", resp2.Code, resp2.Body.String()) }
+	tenant2 := jsonStringField(t, resp2.Body.String(), "id")
+	bootstrap2 := jsonStringField(t, resp2.Body.String(), "api_key")
+	userResp := request(t, handler, http.MethodPost, "/v1/users", bootstrap2, `{"email":"`+email+`","display_name":"Multi"}`)
+	if userResp.Code != http.StatusCreated { t.Fatalf("user2 status=%d body=%s", userResp.Code, userResp.Body.String()) }
+	user2ID := jsonStringField(t, userResp.Body.String(), "id")
+	memResp := request(t, handler, http.MethodPost, "/v1/memberships", bootstrap2, `{"user_id":"`+user2ID+`","role":"OWNER"}`)
+	if memResp.Code != http.StatusCreated { t.Fatalf("mem2 status=%d body=%s", memResp.Code, memResp.Body.String()) }
+
+	sessionCookie, csrf := otpLoginReal(t, handler, mailer, email)
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, os.Getenv("TEST_DATABASE_URL"))
+	if err != nil { t.Fatal(err) }
+	defer adminPool.Close()
+	var schema string
+	row := adminPool.QueryRow(ctx, `SELECT table_schema FROM information_schema.tables WHERE table_name='person_sessions' AND table_schema LIKE 'httpapi_auth_%' ORDER BY table_schema DESC LIMIT 1`)
+	if err := row.Scan(&schema); err != nil { t.Fatalf("find schema: %v", err) }
+	var beforeAbs time.Time
+	if err := adminPool.QueryRow(ctx, fmt.Sprintf(`SELECT absolute_expires_at FROM %s.person_sessions WHERE email=$1 ORDER BY created_at DESC LIMIT 1`, pgx.Identifier{schema}.Sanitize()), email).Scan(&beforeAbs); err != nil {
+		t.Fatalf("before abs: %v", err)
+	}
+	form := "csrf_token=" + url.QueryEscape(csrf) + "&tenant_id=" + url.QueryEscape(tenant2)
+	req := httptest.NewRequest(http.MethodPost, "/sessions/select-business", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", sessionCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther { t.Fatalf("select business status=%d body=%s", rec.Code, rec.Body.String()) }
+	var afterAbs time.Time
+	if err := adminPool.QueryRow(ctx, fmt.Sprintf(`SELECT absolute_expires_at FROM %s.person_sessions WHERE email=$1 ORDER BY last_activity_at DESC LIMIT 1`, pgx.Identifier{schema}.Sanitize()), email).Scan(&afterAbs); err != nil {
+		t.Fatalf("after abs: %v", err)
+	}
+	if !afterAbs.Equal(beforeAbs) { t.Fatalf("absolute expiry extended: before=%s after=%s", beforeAbs, afterAbs) }
+	_ = tenant1
+}
+
+func TestAuthLogoutAllWithoutActiveTenantAuditsMemberships(t *testing.T) {
+	repo, handler, mailer, admin := setupAuthTest(t)
+	email := "multi2@example.com"
+	createTenantAndOwner(t, repo, handler, admin, email)
+	resp2 := request(t, handler, http.MethodPost, "/v1/admin/tenants", admin,
+		`{"registered_email":"other2@example.com","account_suffix":"5678","account_key":"3000000002","inbound_domain":"in3.example.com"}`)
+	if resp2.Code != http.StatusCreated { t.Fatalf("tenant2 status=%d body=%s", resp2.Code, resp2.Body.String()) }
+	bootstrap2 := jsonStringField(t, resp2.Body.String(), "api_key")
+	userResp := request(t, handler, http.MethodPost, "/v1/users", bootstrap2, `{"email":"`+email+`","display_name":"Multi2"}`)
+	if userResp.Code != http.StatusCreated { t.Fatalf("user2 status=%d", userResp.Code) }
+	user2ID := jsonStringField(t, userResp.Body.String(), "id")
+	memResp := request(t, handler, http.MethodPost, "/v1/memberships", bootstrap2, `{"user_id":"`+user2ID+`","role":"OWNER"}`)
+	if memResp.Code != http.StatusCreated { t.Fatalf("mem2 status=%d", memResp.Code) }
+
+	sessionCookie, _ := otpLoginReal(t, handler, mailer, email)
+	home := httptest.NewRequest(http.MethodGet, "/sessions", nil)
+	home.Header.Set("Cookie", sessionCookie)
+	homeRec := httptest.NewRecorder()
+	handler.ServeHTTP(homeRec, home)
+	csrf, _ := extractCSRFAndCookies(t, homeRec)
+	logoutReq := httptest.NewRequest(http.MethodPost, "/logout/all", strings.NewReader("csrf_token="+url.QueryEscape(csrf)))
+	logoutReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	logoutReq.Header.Set("Cookie", sessionCookie)
+	logoutRec := httptest.NewRecorder()
+	handler.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusSeeOther { t.Fatalf("logout all status=%d body=%s", logoutRec.Code, logoutRec.Body.String()) }
+
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, os.Getenv("TEST_DATABASE_URL"))
+	if err != nil { t.Fatal(err) }
+	defer adminPool.Close()
+	var schema string
+	row := adminPool.QueryRow(ctx, `SELECT table_schema FROM information_schema.tables WHERE table_name='audit_log' AND table_schema LIKE 'httpapi_auth_%' ORDER BY table_schema DESC LIMIT 1`)
+	if err := row.Scan(&schema); err != nil { t.Fatalf("find schema: %v", err) }
+	var count int
+	if err := adminPool.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s.audit_log WHERE action='auth.logout_all'`, pgx.Identifier{schema}.Sanitize())).Scan(&count); err != nil { t.Fatalf("count audits: %v", err) }
+	if count < 2 {
+		ms, mErr := repo.FindUserMembershipsByEmail(ctx, email)
+		rows, _ := adminPool.Query(ctx, fmt.Sprintf(`SELECT action, target_type FROM %s.audit_log ORDER BY created_at`, pgx.Identifier{schema}.Sanitize()))
+		var acts []string
+		if rows != nil { for rows.Next() { var a,b string; _=rows.Scan(&a,&b); acts=append(acts,a) }; rows.Close() }
+		t.Fatalf("expected logout_all audited in both tenant memberships, got %d; memberships=%d err=%v actions=%v", count, len(ms), mErr, acts)
+	}
+}

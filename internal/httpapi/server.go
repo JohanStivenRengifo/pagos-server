@@ -62,11 +62,10 @@ type APIStore interface {
 	// Auth (person OTP + persistent sessions)
 	CreateOTPChallenge(ctx context.Context, email, codeHashHex string, expiresAt, now time.Time, requestIP string, maxAttempts int) (domain.OTPChallenge, error)
 	GetLatestActiveOTPChallenge(ctx context.Context, email string, now time.Time) (domain.OTPChallenge, bool, error)
-	IncrementOTPAttempt(ctx context.Context, challengeID string, now time.Time) (domain.OTPChallenge, error)
+	RegisterFailedOTPAttempt(ctx context.Context, challengeID string, now time.Time) (domain.OTPChallenge, bool, error)
 	ConsumeOTPChallenge(ctx context.Context, challengeID string, now time.Time) error
 	InvalidateOTPChallenges(ctx context.Context, email string, now time.Time) error
 	CountRecentOTPChallenges(ctx context.Context, kind, value string, since time.Time) (int, error)
-	RecordOTPRateLimitHit(ctx context.Context, kind, value string, windowStart time.Time) error
 	CreatePersonSession(ctx context.Context, session domain.PersonSession, rawTokenHash [32]byte) (domain.PersonSession, error)
 	GetPersonSessionByTokenHash(ctx context.Context, tokenHash [32]byte, now time.Time) (domain.PersonSession, bool, error)
 	TouchPersonSession(ctx context.Context, sessionID string, now time.Time, inactivityExpiresAt time.Time) error

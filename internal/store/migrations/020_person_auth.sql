@@ -18,17 +18,7 @@ CREATE INDEX IF NOT EXISTS otp_challenges_email_created_idx
 CREATE INDEX IF NOT EXISTS otp_challenges_expires_idx
     ON otp_challenges (expires_at);
 
--- Rate limit buckets for OTP issuance. Keyed by kind+value (email or ip).
-CREATE TABLE IF NOT EXISTS otp_rate_limits (
-    kind text NOT NULL CHECK (kind IN ('email', 'ip')),
-    value text NOT NULL CHECK (char_length(value) BETWEEN 1 AND 254),
-    window_start timestamptz NOT NULL,
-    count integer NOT NULL DEFAULT 0 CHECK (count >= 0),
-    PRIMARY KEY (kind, value, window_start)
-);
 
-CREATE INDEX IF NOT EXISTS otp_rate_limits_window_idx
-    ON otp_rate_limits (window_start);
 
 CREATE TABLE IF NOT EXISTS person_sessions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -143,15 +133,9 @@ CREATE POLICY otp_challenges_system_access ON otp_challenges
     USING (current_setting('app.auth_system', true) = 'true')
     WITH CHECK (current_setting('app.auth_system', true) = 'true');
 
-ALTER TABLE otp_rate_limits ENABLE ROW LEVEL SECURITY;
-ALTER TABLE otp_rate_limits FORCE ROW LEVEL SECURITY;
-CREATE POLICY otp_rate_limits_system_access ON otp_rate_limits
-    FOR ALL
-    USING (current_setting('app.auth_system', true) = 'true')
-    WITH CHECK (current_setting('app.auth_system', true) = 'true');
+
 
 REVOKE UPDATE, DELETE, TRUNCATE ON otp_challenges FROM PUBLIC;
-REVOKE UPDATE, DELETE, TRUNCATE ON otp_rate_limits FROM PUBLIC;
 REVOKE TRUNCATE ON person_sessions FROM PUBLIC;
 REVOKE TRUNCATE ON mail_outbox FROM PUBLIC;
 

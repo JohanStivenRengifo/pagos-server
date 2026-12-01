@@ -37,14 +37,19 @@ func (f *fakeStore) GetLatestActiveOTPChallenge(_ context.Context, email string,
 	return domain.OTPChallenge{}, false, nil
 }
 
-func (f *fakeStore) IncrementOTPAttempt(_ context.Context, challengeID string, _ time.Time) (domain.OTPChallenge, error) {
+func (f *fakeStore) RegisterFailedOTPAttempt(_ context.Context, challengeID string, now time.Time) (domain.OTPChallenge, bool, error) {
 	for i := range f.otpChallenges {
-		if f.otpChallenges[i].ID == challengeID {
-			f.otpChallenges[i].AttemptCount++
-			return f.otpChallenges[i], nil
+		ch := f.otpChallenges[i]
+		if ch.ID != challengeID {
+			continue
 		}
+		if ch.ConsumedAt != nil || !now.Before(ch.ExpiresAt) || ch.AttemptCount >= ch.MaxAttempts {
+			return domain.OTPChallenge{}, false, nil
+		}
+		f.otpChallenges[i].AttemptCount++
+		return f.otpChallenges[i], true, nil
 	}
-	return domain.OTPChallenge{}, fmt.Errorf("not found")
+	return domain.OTPChallenge{}, false, nil
 }
 
 func (f *fakeStore) ConsumeOTPChallenge(_ context.Context, challengeID string, now time.Time) error {
@@ -84,11 +89,7 @@ func (f *fakeStore) CountRecentOTPChallenges(_ context.Context, kind, value stri
 	return count, nil
 }
 
-func (f *fakeStore) RecordOTPRateLimitHit(_ context.Context, kind, value string, _ time.Time) error {
-	k := kind + ":" + strings.ToLower(strings.TrimSpace(value))
-	f.authRateCounts[k]++
-	return nil
-}
+
 
 func (f *fakeStore) CreatePersonSession(_ context.Context, session domain.PersonSession, rawTokenHash [32]byte) (domain.PersonSession, error) {
 	if f.personSessions == nil { f.personSessions = make(map[[32]byte]domain.PersonSession) }

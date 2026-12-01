@@ -8,11 +8,10 @@ import (
 type OTPRepository interface {
 	CreateOTPChallenge(ctx context.Context, email, codeHash string, expiresAt, now time.Time, requestIP string, maxAttempts int) (OTPChallenge, error)
 	GetLatestActiveOTPChallenge(ctx context.Context, email string, now time.Time) (OTPChallenge, bool, error)
-	IncrementOTPAttempt(ctx context.Context, challengeID string, now time.Time) (OTPChallenge, error)
+	RegisterFailedOTPAttempt(ctx context.Context, challengeID string, now time.Time) (OTPChallenge, bool, error)
 	ConsumeOTPChallenge(ctx context.Context, challengeID string, now time.Time) error
 	InvalidateOTPChallenges(ctx context.Context, email string, now time.Time) error
 	CountRecentOTPChallenges(ctx context.Context, kind, value string, since time.Time) (int, error)
-	RecordOTPRateLimitHit(ctx context.Context, kind, value string, windowStart time.Time) error
 }
 
 type SessionRepository interface {

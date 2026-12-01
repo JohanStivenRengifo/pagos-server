@@ -78,8 +78,7 @@ func (s *Service) RequestOTP(ctx context.Context, in RequestOTPInput) error {
 		slog.Default().Error("otp create failed", "error", err)
 		return nil
 	}
-	_ = s.store.RecordOTPRateLimitHit(ctx, "email", email, now.Truncate(time.Hour))
-	_ = s.store.RecordOTPRateLimitHit(ctx, "ip", ip, now.Truncate(time.Hour))
+
 
 	if s.mailer != nil {
 		msg := domain.MailMessage{
@@ -138,7 +137,6 @@ func (s *Service) VerifyOTP(ctx context.Context, in VerifyOTPInput) (domain.OTPV
 		return domain.OTPVerifyResult{}, err
 	}
 	if !ok {
-		// do dummy compare to reduce timing leak
 		dummy := domain.HashOTPCode(email, code)
 		other := sha256.Sum256([]byte("dummy"))
 		subtle.ConstantTimeCompare(dummy[:], other[:])
@@ -146,19 +144,28 @@ func (s *Service) VerifyOTP(ctx context.Context, in VerifyOTPInput) (domain.OTPV
 		return domain.OTPVerifyResult{}, domain.ErrOTPInvalid
 	}
 	if challenge.ConsumedAt != nil || !now.Before(challenge.ExpiresAt) {
+		want := domain.HashOTPCode(email, code)
+		subtle.ConstantTimeCompare(want[:], challenge.CodeHash[:])
 		s.auditOTPFailure(ctx, email, ip, "expired_or_consumed")
 		return domain.OTPVerifyResult{}, domain.ErrOTPInvalid
 	}
 	if challenge.AttemptCount >= challenge.MaxAttempts {
+		want := domain.HashOTPCode(email, code)
+		subtle.ConstantTimeCompare(want[:], challenge.CodeHash[:])
 		s.auditOTPFailure(ctx, email, ip, "too_many_attempts")
-		return domain.OTPVerifyResult{}, domain.ErrOTPTooManyAttempts
+		return domain.OTPVerifyResult{}, domain.ErrOTPInvalid
 	}
 
 	want := domain.HashOTPCode(email, code)
 	if subtle.ConstantTimeCompare(want[:], challenge.CodeHash[:]) != 1 {
-		updated, _ := s.store.IncrementOTPAttempt(ctx, challenge.ID, now)
+		updated, applied, incErr := s.store.RegisterFailedOTPAttempt(ctx, challenge.ID, now)
+		if incErr != nil {
+			return domain.OTPVerifyResult{}, incErr
+		}
 		reason := "invalid_code"
-		if updated.AttemptCount >= updated.MaxAttempts {
+		if !applied {
+			reason = "invalid_or_exhausted"
+		} else if updated.AttemptCount >= updated.MaxAttempts {
 			reason = "max_attempts_reached"
 		}
 		s.auditOTPFailure(ctx, email, ip, reason)

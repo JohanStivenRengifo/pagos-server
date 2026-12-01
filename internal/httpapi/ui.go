@@ -70,15 +70,16 @@ func (s *Server) currentSession(r *http.Request) (ui.Session, bool) {
 	// sliding inactivity
 	_ = s.store.TouchPersonSession(r.Context(), sess.ID, now, now.Add(domain.SessionInactivityTTL))
 	return ui.Session{
-		ID:        sess.ID,
-		TenantID:  sess.ActiveTenantID,
-		UserID:    sess.ActiveUserID,
-		Role:      sess.ActiveRole,
-		Scopes:    sess.ActiveScopes,
-		CSRFToken: sess.CSRFToken,
-		ExpiresAt: sess.InactivityExpiresAt,
-		CreatedAt: sess.CreatedAt,
-		Email:     sess.Email,
+		ID:                sess.ID,
+		TenantID:          sess.ActiveTenantID,
+		UserID:            sess.ActiveUserID,
+		Role:              sess.ActiveRole,
+		Scopes:            sess.ActiveScopes,
+		CSRFToken:         sess.CSRFToken,
+		ExpiresAt:         sess.InactivityExpiresAt,
+		AbsoluteExpiresAt: sess.AbsoluteExpiresAt,
+		CreatedAt:         sess.CreatedAt,
+		Email:             sess.Email,
 	}, true
 }
 
@@ -130,6 +131,8 @@ func (s *Server) checkOrigin(r *http.Request) bool {
 	return strings.EqualFold(originHost, host)
 }
 
+// issuePreAuthCSRF issues a bootstrap CSRF token for pre-auth login forms only.
+// Authenticated actions never accept this cookie; they require the session-bound CSRF token.
 func (s *Server) issuePreAuthCSRF(w http.ResponseWriter) string {
 	token, err := domain.GenerateCSRFToken()
 	if err != nil {
@@ -147,6 +150,7 @@ func (s *Server) issuePreAuthCSRF(w http.ResponseWriter) string {
 	return token
 }
 
+// checkPreAuthCSRF validates bootstrap CSRF for unauthenticated login endpoints only.
 func (s *Server) checkPreAuthCSRF(r *http.Request) bool {
 	if !s.checkOrigin(r) {
 		return false
@@ -245,10 +249,7 @@ func (s *Server) loginVerifyOTP(w http.ResponseWriter, r *http.Request) {
 	res, err := s.auth.VerifyOTP(r.Context(), auth.VerifyOTPInput{Email: email, Code: code, IP: requestIP(r), UserAgent: r.UserAgent()})
 	if err != nil {
 		csrf := s.issuePreAuthCSRF(w)
-		msg := "Código inválido o vencido"
-		if err == domain.ErrOTPTooManyAttempts {
-			msg = "Demasiados intentos. Solicita un código nuevo."
-		}
+		msg := "Código inválido, vencido o con demasiados intentos. Solicita un código nuevo."
 		w.WriteHeader(http.StatusUnauthorized)
 		s.renderPage(w, "Ingresar", "loginContent", pageData{Title: "Ingresar", CSRFToken: csrf, Step: "otp", Email: email, Error: msg})
 		return
@@ -338,6 +339,16 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			Action: "auth.logout", TargetType: "session", TargetID: session.ID, IP: requestIP(r),
 			Diff: map[string]any{"email": session.Email},
 		})
+	} else {
+		if memberships, err := s.store.FindUserMembershipsByEmail(r.Context(), session.Email); err == nil {
+			for _, m := range memberships {
+				_ = s.store.AppendAudit(r.Context(), domain.AuditEntry{
+					TenantID: m.TenantID, ActorType: "user", ActorUserID: m.UserID,
+					Action: "auth.logout", TargetType: "session", TargetID: session.ID, IP: requestIP(r),
+					Diff: map[string]any{"email": session.Email},
+				})
+			}
+		}
 	}
 	s.clearSessionCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -369,6 +380,16 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request) {
 			Action: "auth.logout_all", TargetType: "session", TargetID: session.ID, IP: requestIP(r),
 			Diff: map[string]any{"email": session.Email, "revoked": count},
 		})
+	} else {
+		if memberships, err := s.store.FindUserMembershipsByEmail(r.Context(), session.Email); err == nil {
+			for _, m := range memberships {
+				_ = s.store.AppendAudit(r.Context(), domain.AuditEntry{
+					TenantID: m.TenantID, ActorType: "user", ActorUserID: m.UserID,
+					Action: "auth.logout_all", TargetType: "session", TargetID: session.ID, IP: requestIP(r),
+					Diff: map[string]any{"email": session.Email, "revoked": count},
+				})
+			}
+		}
 	}
 	s.clearSessionCookie(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -449,7 +470,11 @@ func (s *Server) selectBusiness(w http.ResponseWriter, r *http.Request) {
 	if chosen.Role == domain.RoleOwner || chosen.Role == domain.RoleAdmin {
 		scopes = []domain.Scope{domain.ScopeAdmin, domain.ScopeIntentsRead, domain.ScopeIntentsWrite, domain.ScopeWebhooksManage}
 	}
-	_, err = s.store.UpdatePersonSessionActiveTenant(r.Context(), session.ID, chosen.TenantID, chosen.UserID, chosen.Role, scopes, tokenHash, csrf, now, now.Add(domain.SessionInactivityTTL), now.Add(domain.SessionAbsoluteTTL))
+	absoluteExpiresAt := session.AbsoluteExpiresAt
+	if absoluteExpiresAt.IsZero() {
+		absoluteExpiresAt = now.Add(domain.SessionAbsoluteTTL)
+	}
+	_, err = s.store.UpdatePersonSessionActiveTenant(r.Context(), session.ID, chosen.TenantID, chosen.UserID, chosen.Role, scopes, tokenHash, csrf, now, now.Add(domain.SessionInactivityTTL), absoluteExpiresAt)
 	if err != nil {
 		slog.Default().Error("select business failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
