@@ -602,13 +602,13 @@ func TestOnboardingWizardRoleRestrictions(t *testing.T) {
 	}
 
 	cashierCookie, cashierCSRF := seedUISession(t, repo, tenant.ID, "cashier@example.com", domain.RoleCashier)
-	// GET is allowed for any authenticated member; POST actions are OWNER/ADMIN only.
+	// Onboarding includes bank accounts and business settings: ADMIN/OWNER only.
 	getRec := httptest.NewRecorder()
 	getReq := httptest.NewRequest(http.MethodGet, "/onboarding", nil)
 	getReq.Header.Set("Cookie", cashierCookie)
 	handler.ServeHTTP(getRec, getReq)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("cashier GET /onboarding = %d, want 200", getRec.Code)
+	if getRec.Code != http.StatusForbidden {
+		t.Fatalf("cashier GET /onboarding = %d, want 403", getRec.Code)
 	}
 	form := url.Values{"csrf_token": {cashierCSRF}, "_csrf": {cashierCSRF}, "action": {"save_business"}, "business_name": {"X"}, "document_type": {"NIT"}, "document_number": {"900123456"}}
 	rec := httptest.NewRecorder()

@@ -42,6 +42,13 @@ type pageData struct {
 	ActiveTenantID     string
 	IsNewUser          bool
 
+	TeamMembers     []domain.TeamMember
+	TeamInvitations []domain.TeamInvitation
+	TeamOwnerCount  int
+	Invitation      *domain.TeamInvitationContext
+	InvitationToken string
+	Permissions     domain.Permissions
+
 	Wizard                *domain.OnboardingWizard
 	Tenant                *domain.Tenant
 	WizardStep            int
@@ -525,6 +532,9 @@ func (s *Server) homePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) renderPage(w http.ResponseWriter, title string, contentName string, data pageData) {
 	data.Title = title
+	if data.Session != nil {
+		data.Permissions = s.permissionsFor(*data.Session)
+	}
 	var buf strings.Builder
 	if err := ui.Templates.ExecuteTemplate(&buf, contentName, data); err != nil {
 		slog.Default().Error("template content error", "error", err, "template", contentName)

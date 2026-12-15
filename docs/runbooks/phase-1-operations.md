@@ -39,10 +39,15 @@ de una persona. Para una key de trabajo:
 4. Entrega el secreto una sola vez por un canal seguro y revoca la key bootstrap
    cuando exista una key administrativa vinculada y probada.
 
-La API actual crea y lista membresías, pero no las edita ni elimina. Los cambios
-de rol requieren un procedimiento administrativo controlado y auditable; no
-modifiques `memberships` directamente sin definir ese procedimiento. El email es
-único dentro del tenant y cada usuario tiene una sola membresía por tenant.
+La API permite crear, listar, cambiar el rol y revocar membresías
+(`POST`/`GET /v1/memberships`, `PATCH`/`DELETE /v1/memberships/{id}`), e invitar por
+correo con `POST /v1/invitations` (un solo uso, vence en 72 horas). Solo un `OWNER`
+puede asignar o modificar `OWNER`, y el último `OWNER` no puede degradarse ni
+eliminarse: la aplicación lo rechaza y un trigger de PostgreSQL lo impide incluso
+por SQL directo. Cambiar el rol o revocar el acceso cierra las sesiones de esa
+persona en el negocio. La matriz completa de permisos está en
+[docs/roles.md](../roles.md). El email es único dentro del tenant y cada usuario
+tiene una sola membresía por tenant.
 
 La rotación de API keys mantiene la anterior válida hasta que se revoca. La
 revocación surte efecto en la siguiente autenticación. Los listados y la auditoría
@@ -112,7 +117,13 @@ GRANT SELECT, INSERT, UPDATE ON
     webhook_endpoints,
     webhook_deliveries,
     tenant_silent_state,
-    tenant_api_rate_windows
+    tenant_api_rate_windows,
+    otp_challenges,
+    person_sessions,
+    mail_outbox,
+    onboarding_wizard,
+    tenant_branding,
+    team_invitations
 TO pagos_runtime;
 
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;

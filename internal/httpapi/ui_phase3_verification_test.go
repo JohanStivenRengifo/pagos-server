@@ -15,7 +15,7 @@ func TestUIDashboardScreensRequireAuthentication(t *testing.T) {
 	handler := New(newFakeStore(), "admin-token-1234567890123456789012")
 	paths := []string{
 		"/", "/dashboard", "/home",
-		"/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit",
+		"/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit", "/team",
 	}
 	for _, path := range paths {
 		rec := httptest.NewRecorder()
@@ -45,6 +45,7 @@ func TestUIDashboardScreensRenderForAuthenticatedUser(t *testing.T) {
 		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `Llaves API`, `<label for="name">`, `name="csrf_token"`}},
 		{path: "/webhooks", markers: []string{`class="skip-link"`, `id="main"`, `Webhooks`, `<label for="url">`, `name="csrf_token"`}},
 		{path: "/audit", markers: []string{`class="skip-link"`, `id="main"`, `Registro de auditoría`}},
+		{path: "/team", markers: []string{`class="skip-link"`, `id="main"`, `Equipo`, `<label for="invite_email">`, `name="csrf_token"`}},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -102,14 +103,15 @@ func TestUIDashboardRoleRestrictions(t *testing.T) {
 		t.Fatalf("viewer GET /webhooks status=%d", rec.Code)
 	}
 
-	// webhooks:manage scope key can access webhooks
+	// The role matrix governs the UI: a VIEWER cannot manage webhooks even
+	// when the session carries a webhooks:manage scope.
 	whCookie, _ := uiLogin(t, fake, "key-webhooks")
 	req = httptest.NewRequest(http.MethodGet, "/webhooks", nil)
 	req.Header.Set("Cookie", whCookie)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("webhooks scope GET /webhooks status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer with webhooks scope GET /webhooks status=%d, want 403", rec.Code)
 	}
 
 	// owner can access admin pages
@@ -240,7 +242,7 @@ func TestUIAccessibilityBasicsPresent(t *testing.T) {
 	fake := newFakeStore()
 	handler := New(fake, "admin-token-1234567890123456789012")
 	cookie, _ := uiLogin(t, fake, "key-a")
-	pages := []string{"/", "/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit"}
+	pages := []string{"/", "/intents", "/review", "/verifier", "/onboarding", "/keys", "/webhooks", "/audit", "/team"}
 	for _, path := range pages {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Cookie", cookie)
@@ -262,7 +264,7 @@ func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
 	fake := newFakeStore()
 	handler := New(fake, "admin-token-1234567890123456789012")
 
-	// viewer/read-only session (ScopeIntentsRead only, RoleViewer via key-only login)
+	// VIEWER is read-only even if the session carries an intents:write scope.
 	readCookie, readCSRF := uiLogin(t, fake, "key-read")
 	for _, tc := range []struct {
 		name string
@@ -292,8 +294,8 @@ func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
 		})
 	}
 
-	// authorized write session (ScopeIntentsWrite) should still succeed
-	writeCookie, writeCSRF := uiLogin(t, fake, "key-write")
+	// authorized write session: CASHIER can create intents and use the verifier
+	writeCookie, writeCSRF := uiLogin(t, fake, "key-cashier")
 
 	intentsForm := "csrf_token=" + writeCSRF + "&_csrf=" + writeCSRF + "&base_amount_cents=100001&expires_in_seconds=3600&idempotency_key=ui-write-intent"
 	intentsReq := httptest.NewRequest(http.MethodPost, "/intents", strings.NewReader(intentsForm))

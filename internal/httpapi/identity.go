@@ -233,6 +233,11 @@ func (s *Server) createMembership(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid user or role")
 		return
 	}
+	auth, _ := authFromContext(r.Context())
+	if !domain.CanAssignRole(actorRoleForAssignment(auth), input.Role) {
+		writeError(w, http.StatusForbidden, "owner role required to assign OWNER")
+		return
+	}
 	membership, err := s.store.CreateMembership(r.Context(), domain.NewMembership{
 		TenantID: tenantID, UserID: input.UserID, Role: input.Role,
 	})

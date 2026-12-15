@@ -30,24 +30,26 @@ func (s *Server) uiSession(w http.ResponseWriter, r *http.Request) (ui.Session, 
 	return session, true
 }
 
-func (s *Server) uiAllowedRole(session ui.Session, roles ...domain.Role) bool {
-	if len(roles) == 0 {
+// uiCan is the single capability check for dashboard pages and actions.
+func (s *Server) uiCan(session ui.Session, capability domain.Capability) bool {
+	if domain.RoleCan(session.Role, capability) {
 		return true
 	}
-	for _, role := range roles {
-		if session.Role == role {
-			return true
-		}
-	}
-	// ScopeAdmin with no explicit user is treated as admin.
+	// Compatibility: an admin-scoped session without a person is treated as an admin.
 	if session.UserID == "" && hasScope(session.Scopes, domain.ScopeAdmin) {
-		for _, role := range roles {
-			if role == domain.RoleAdmin || role == domain.RoleOwner {
-				return true
-			}
-		}
+		return domain.RoleCan(domain.RoleAdmin, capability)
 	}
 	return false
+}
+
+func (s *Server) permissionsFor(session ui.Session) domain.Permissions {
+	permissions := make(domain.Permissions)
+	for _, capability := range domain.AllCapabilities {
+		if s.uiCan(session, capability) {
+			permissions[capability] = true
+		}
+	}
+	return permissions
 }
 
 func hasScope(scopes []domain.Scope, wanted domain.Scope) bool {
@@ -73,6 +75,10 @@ func (s *Server) intentsPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.uiCan(session, domain.CapIntentsView) {
+		s.uiForbidden(w)
+		return
+	}
 	intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
 	data := pageData{Title: "Intents", Session: &session, CSRFToken: session.CSRFToken, Intents: intents}
 	s.renderPage(w, "Intents", "intentsContent", data)
@@ -94,7 +100,7 @@ func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
 	if !s.checkCSRF(w, r, session) {
 		return
 	}
-	if !hasScope(session.Scopes, domain.ScopeIntentsWrite) && !hasScope(session.Scopes, domain.ScopeAdmin) {
+	if !s.uiCan(session, domain.CapIntentsCreate) {
 		s.uiForbidden(w)
 		return
 	}
@@ -134,6 +140,10 @@ func (s *Server) intentsEvents(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.currentSession(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.uiCan(session, domain.CapIntentsView) {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -208,6 +218,10 @@ func (s *Server) reviewPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.uiCan(session, domain.CapReviewReconcile) {
+		s.uiForbidden(w)
+		return
+	}
 	inbound, _ := s.store.ListInboundMessages(r.Context(), session.TenantID, "", 50, 0)
 	data := pageData{Title: "Review", Session: &session, CSRFToken: session.CSRFToken, Inbound: inbound}
 	s.renderPage(w, "Review", "reviewContent", data)
@@ -235,7 +249,7 @@ func (s *Server) reviewAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch action {
 	case "reconcile":
-		if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+		if !s.uiCan(session, domain.CapReviewReconcile) {
 			s.uiForbidden(w)
 			return
 		}
@@ -265,6 +279,10 @@ func (s *Server) verifierPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.uiCan(session, domain.CapVerifierUse) {
+		s.uiForbidden(w)
+		return
+	}
 	data := pageData{Title: "Verifier", Session: &session, CSRFToken: session.CSRFToken}
 	s.renderPage(w, "Verifier", "verifierContent", data)
 }
@@ -285,7 +303,7 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 	if !s.checkCSRF(w, r, session) {
 		return
 	}
-	if !hasScope(session.Scopes, domain.ScopeIntentsWrite) && !hasScope(session.Scopes, domain.ScopeAdmin) {
+	if !s.uiCan(session, domain.CapVerifierUse) {
 		s.uiForbidden(w)
 		return
 	}
@@ -312,6 +330,12 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 func (s *Server) onboardingPage(w http.ResponseWriter, r *http.Request) {
 	session, ok := s.uiSession(w, r)
 	if !ok {
+		return
+	}
+	// Sessions without a business (new user) still land here after OTP; a member
+	// of a business needs the settings capability to see accounts and business data.
+	if session.TenantID != "" && !s.uiCan(session, domain.CapSettingsManage) {
+		s.uiForbidden(w)
 		return
 	}
 	data := s.buildOnboardingPageData(r, session, "", "")
@@ -343,7 +367,7 @@ func (s *Server) onboardingAction(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/onboarding", http.StatusSeeOther)
 		return
 	}
-	if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapSettingsManage) {
 		s.uiForbidden(w)
 		return
 	}
@@ -789,7 +813,7 @@ func (s *Server) keysPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapKeysManage) {
 		s.uiForbidden(w)
 		return
 	}
@@ -803,7 +827,7 @@ func (s *Server) keysAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapKeysManage) {
 		s.uiForbidden(w)
 		return
 	}
@@ -873,7 +897,7 @@ func (s *Server) webhooksPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !hasScope(session.Scopes, domain.ScopeWebhooksManage) && !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapWebhooksManage) {
 		s.uiForbidden(w)
 		return
 	}
@@ -888,7 +912,7 @@ func (s *Server) webhooksAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !hasScope(session.Scopes, domain.ScopeWebhooksManage) && !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapWebhooksManage) {
 		s.uiForbidden(w)
 		return
 	}
@@ -929,7 +953,7 @@ func (s *Server) auditPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+	if !s.uiCan(session, domain.CapAuditView) {
 		s.uiForbidden(w)
 		return
 	}

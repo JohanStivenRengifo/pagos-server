@@ -99,6 +99,10 @@ type fakeStore struct {
 	personSessions map[[32]byte]domain.PersonSession
 	sessionsByID   map[string]domain.PersonSession
 	authRateCounts map[string]int
+	// team
+	teamInvitations   map[string][]domain.TeamInvitation
+	invitationsByHash map[string]domain.TeamInvitation
+	mailOutbox        []domain.MailOutboxMessage
 }
 
 func newFakeStore() *fakeStore {
@@ -147,6 +151,8 @@ func newFakeStore() *fakeStore {
 		authRateCounts:    make(map[string]int),
 		onboardingWizards: make(map[string]domain.OnboardingWizard),
 		branding:          make(map[string]domain.TenantBranding),
+		teamInvitations:   make(map[string][]domain.TeamInvitation),
+		invitationsByHash: make(map[string]domain.TeamInvitation),
 	}
 }
 

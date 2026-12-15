@@ -4,6 +4,7 @@
   <p><a href="/intents/events">Live updates (SSE)</a></p>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  {{if .Permissions.Allows "intents.create"}}
   <form method="post" action="/intents">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
@@ -21,6 +22,7 @@
     </div>
     <button type="submit">Create intent</button>
   </form>
+  {{end}}
   <table>
     <thead><tr><th>ID</th><th>Amount</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
     <tbody>
@@ -31,6 +33,7 @@
         <td>{{.Status}}</td>
         <td>{{.ExpiresAt}}</td>
         <td>
+          {{if $.Permissions.Allows "intents.create"}}
           <form method="post" action="/intents" class="inline">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
@@ -38,6 +41,7 @@
             <input type="hidden" name="intent_id" value="{{.ID}}">
             <button type="submit">Revocar link</button>
           </form>
+          {{end}}
         </td>
       </tr>
     {{end}}

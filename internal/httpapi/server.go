@@ -56,6 +56,15 @@ type APIStore interface {
 	ListUsers(ctx context.Context, tenantID string) ([]domain.User, error)
 	CreateMembership(ctx context.Context, input domain.NewMembership) (domain.Membership, error)
 	ListMemberships(ctx context.Context, tenantID string) ([]domain.Membership, error)
+	ListTeamMembers(ctx context.Context, tenantID string) ([]domain.TeamMember, error)
+	UpdateMembershipRole(ctx context.Context, tenantID, membershipID string, newRole, actorRole domain.Role, actorUserID string) (domain.Membership, error)
+	RevokeMembership(ctx context.Context, tenantID, membershipID string, actorRole domain.Role, actorUserID string) error
+	CreateTeamInvitation(ctx context.Context, input domain.NewTeamInvitation) (domain.CreatedTeamInvitation, error)
+	ListTeamInvitations(ctx context.Context, tenantID string) ([]domain.TeamInvitation, error)
+	RevokeTeamInvitation(ctx context.Context, tenantID, invitationID string) error
+	ResolveTeamInvitation(ctx context.Context, tokenHash [32]byte) (domain.TeamInvitationContext, bool, error)
+	AcceptTeamInvitation(ctx context.Context, tokenHash [32]byte, email string, now time.Time) (domain.TeamInvitationAcceptance, error)
+	EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (domain.MailOutboxMessage, error)
 	CreateAPIKey(ctx context.Context, input domain.NewAPIKey) (domain.CreatedAPIKey, error)
 	ListAPIKeys(ctx context.Context, tenantID string) ([]domain.APIKey, error)
 	RotateAPIKey(ctx context.Context, tenantID, keyID string) (domain.CreatedAPIKey, error)
@@ -209,6 +218,12 @@ func (s *Server) routes() http.Handler {
 	for _, p := range []string{"/audit", "/audits", "/dashboard/audit", "/ui/audit"} {
 		mux.HandleFunc("GET "+p, s.auditPage)
 	}
+	for _, p := range []string{"/team", "/dashboard/team", "/ui/team"} {
+		mux.HandleFunc("GET "+p, s.teamPage)
+		mux.HandleFunc("POST "+p, s.teamAction)
+	}
+	mux.HandleFunc("GET /team/accept", s.teamAcceptPage)
+	mux.HandleFunc("POST /team/accept", s.teamAcceptAction)
 	// Public payment pages (unauthenticated)
 	for _, base := range []string{"/p", "/pay", "/payment", "/public"} {
 		mux.HandleFunc("GET "+base+"/{token}", s.publicPaymentPage)
@@ -252,6 +267,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/users", s.tenantAdminOnly(s.listUsers))
 	mux.HandleFunc("POST /v1/memberships", s.tenantAdminOnly(s.createMembership))
 	mux.HandleFunc("GET /v1/memberships", s.tenantAdminOnly(s.listMemberships))
+	mux.HandleFunc("PATCH /v1/memberships/{id}", s.tenantAdminOnly(s.updateMembership))
+	mux.HandleFunc("DELETE /v1/memberships/{id}", s.tenantAdminOnly(s.revokeMembership))
+	mux.HandleFunc("POST /v1/invitations", s.tenantAdminOnly(s.createInvitation))
+	mux.HandleFunc("GET /v1/invitations", s.tenantAdminOnly(s.listInvitations))
+	mux.HandleFunc("DELETE /v1/invitations/{id}", s.tenantAdminOnly(s.revokeInvitation))
 	mux.HandleFunc("GET /v1/audit", s.tenantAdminOnly(s.listAudit))
 	mux.HandleFunc("DELETE /v1/payers/{payer_id}", s.tenantAdminOnly(s.deletePayer))
 	mux.HandleFunc("POST /v1/webhooks", s.tenantScope(domain.ScopeWebhooksManage, s.createWebhook))

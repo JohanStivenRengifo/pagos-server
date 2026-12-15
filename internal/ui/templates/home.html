@@ -5,13 +5,14 @@
   <p>Negocio: {{.Session.TenantID}}</p>
   <nav aria-label="Panel">
     <ul>
-      <li><a href="/intents">Cobros</a></li>
-      <li><a href="/review">Revisión</a></li>
-      <li><a href="/verifier">Verificador</a></li>
-      <li><a href="/onboarding">Onboarding</a></li>
-      <li><a href="/keys">Llaves API</a></li>
-      <li><a href="/webhooks">Webhooks</a></li>
-      <li><a href="/audit">Auditoría</a></li>
+      {{if .Permissions.Allows "intents.view"}}<li><a href="/intents">Cobros</a></li>{{end}}
+      {{if .Permissions.Allows "review.reconcile"}}<li><a href="/review">Revisión</a></li>{{end}}
+      {{if .Permissions.Allows "verifier.use"}}<li><a href="/verifier">Verificador</a></li>{{end}}
+      {{if .Permissions.Allows "settings.manage"}}<li><a href="/onboarding">Onboarding</a></li>{{end}}
+      {{if .Permissions.Allows "keys.manage"}}<li><a href="/keys">Llaves API</a></li>{{end}}
+      {{if .Permissions.Allows "webhooks.manage"}}<li><a href="/webhooks">Webhooks</a></li>{{end}}
+      {{if .Permissions.Allows "audit.view"}}<li><a href="/audit">Auditoría</a></li>{{end}}
+      {{if .Permissions.Allows "team.manage"}}<li><a href="/team">Equipo</a></li>{{end}}
       <li><a href="/sessions">Sesiones</a></li>
     </ul>
   </nav>

@@ -1,0 +1,43 @@
+{{define "inviteAcceptContent"}}
+<section class="card">
+  <h1>Invitación</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  {{if .Invitation}}
+    <p>Te invitaron a <strong>{{.Invitation.TenantName}}</strong> con el rol <strong>{{.Invitation.Invitation.Role}}</strong>.</p>
+    <p>La invitación es para <strong>{{.Invitation.Invitation.Email}}</strong> y vence el {{formatBogota .Invitation.Invitation.ExpiresAt}}.</p>
+    {{if eq .Step "email"}}
+    <form method="post" action="/team/accept">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="token" value="{{.InvitationToken}}">
+      <input type="hidden" name="action" value="request_code">
+      <p>Enviaremos un código de 6 dígitos a {{.Invitation.Invitation.Email}} para confirmar que es tu correo.</p>
+      <button type="submit">Enviar código</button>
+    </form>
+    {{else if eq .Step "otp"}}
+    <form method="post" action="/team/accept">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="token" value="{{.InvitationToken}}">
+      <input type="hidden" name="action" value="verify_code">
+      <div class="field">
+        <label for="code">Código de 6 dígitos</label>
+        <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      </div>
+      <button type="submit">Verificar y aceptar</button>
+    </form>
+    {{else if eq .Step "confirm"}}
+    <form method="post" action="/team/accept">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="token" value="{{.InvitationToken}}">
+      <input type="hidden" name="action" value="accept">
+      <button type="submit">Aceptar invitación</button>
+    </form>
+    {{else if eq .Step "wrong_user"}}
+    <p>Estás en sesión con otro correo. <a href="/sessions">Cambia de negocio o cierra sesión</a> e ingresa con el correo invitado.</p>
+    {{end}}
+  {{end}}
+</section>
+{{end}}

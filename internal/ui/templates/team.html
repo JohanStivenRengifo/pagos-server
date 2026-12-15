@@ -1,0 +1,98 @@
+{{define "teamContent"}}
+<section class="card">
+  <h1>Equipo</h1>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+  <p>OWNER administra todo y puede transferir la propiedad. ADMIN administra todo menos transferir la propiedad o eliminar el negocio. CASHIER crea y ve cobros y usa el verificador. VIEWER solo lee cobros.</p>
+
+  <h2>Invitar por correo</h2>
+  <form method="post" action="/team">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="action" value="invite">
+    <div class="field">
+      <label for="invite_email">Correo</label>
+      <input id="invite_email" name="email" type="email" required>
+    </div>
+    <div class="field">
+      <label for="invite_role">Rol</label>
+      <select id="invite_role" name="role">
+        <option value="ADMIN">ADMIN</option>
+        <option value="CASHIER">CASHIER</option>
+        <option value="VIEWER">VIEWER</option>
+      </select>
+    </div>
+    <button type="submit">Enviar invitación</button>
+  </form>
+
+  <h2>Invitaciones pendientes</h2>
+  {{if .TeamInvitations}}
+  <table>
+    <thead><tr><th>Correo</th><th>Rol</th><th>Vence</th><th>Acciones</th></tr></thead>
+    <tbody>
+    {{range .TeamInvitations}}
+      <tr>
+        <td>{{.Email}}</td>
+        <td>{{.Role}}</td>
+        <td>{{formatBogota .ExpiresAt}}</td>
+        <td>
+          <form method="post" action="/team" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="revoke_invitation">
+            <input type="hidden" name="invitation_id" value="{{.ID}}">
+            <button type="submit">Cancelar</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p>No hay invitaciones pendientes.</p>
+  {{end}}
+
+  <h2>Miembros</h2>
+  <table>
+    <thead><tr><th>Correo</th><th>Nombre</th><th>Rol</th><th>Acciones</th></tr></thead>
+    <tbody>
+    {{range .TeamMembers}}
+      <tr>
+        <td>{{.Email}}</td>
+        <td>{{.DisplayName}}</td>
+        <td>{{.Role}}</td>
+        <td>
+          {{$isOwner := eq .Role "OWNER"}}
+          {{$canTouch := or (not $isOwner) (and (eq $.Session.Role "OWNER") (gt $.TeamOwnerCount 1))}}
+          {{if $canTouch}}
+          <form method="post" action="/team" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="change_role">
+            <input type="hidden" name="membership_id" value="{{.MembershipID}}">
+            <label for="role-{{.MembershipID}}">Nuevo rol</label>
+            <select id="role-{{.MembershipID}}" name="role">
+              {{if eq $.Session.Role "OWNER"}}<option value="OWNER" {{if eq .Role "OWNER"}}selected{{end}}>OWNER</option>{{end}}
+              <option value="ADMIN" {{if eq .Role "ADMIN"}}selected{{end}}>ADMIN</option>
+              <option value="CASHIER" {{if eq .Role "CASHIER"}}selected{{end}}>CASHIER</option>
+              <option value="VIEWER" {{if eq .Role "VIEWER"}}selected{{end}}>VIEWER</option>
+            </select>
+            <button type="submit">Cambiar rol</button>
+          </form>
+          <form method="post" action="/team" class="inline">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="revoke">
+            <input type="hidden" name="membership_id" value="{{.MembershipID}}">
+            <button type="submit">Revocar acceso</button>
+          </form>
+          {{else}}
+          <span>Último OWNER: no se puede degradar ni eliminar.</span>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
