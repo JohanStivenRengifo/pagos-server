@@ -117,12 +117,12 @@ func (s *Store) SaveOnboardingBusiness(ctx context.Context, tenantID string, nam
 		}
 		var docType string
 		if err := tx.QueryRow(ctx, `
-			UPDATE tenants SET business_name=$2, document_type=$3, document_number=$4, logo_content_type=$5, logo_data=$6
+			UPDATE tenants SET business_name=$2, document_type=$3, document_number=$4
 			WHERE id=$1
-			RETURNING `+tenantColumns, tenantID, name, string(documentType), documentNumber, logoContentType, logoData,
+			RETURNING `+tenantColumns, tenantID, name, string(documentType), documentNumber,
 		).Scan(&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 			&tenant.BusinessName, &docType, &tenant.DocumentNumber,
-			&tenant.LogoContentType, &tenant.LogoData, &tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
+			&tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
 			&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, new(int64), new(int64), new(int64), new(int64), &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrTenantNotFound
@@ -130,6 +130,18 @@ func (s *Store) SaveOnboardingBusiness(ctx context.Context, tenantID string, nam
 			return err
 		}
 		tenant.DocumentType = domain.DocumentType(docType)
+		if len(logoData) > 0 {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO tenant_branding (tenant_id, logo_content_type, logo_data, updated_at)
+				VALUES ($1, $2, $3, now())
+				ON CONFLICT (tenant_id) DO UPDATE
+				SET logo_content_type=EXCLUDED.logo_content_type, logo_data=EXCLUDED.logo_data, updated_at=now()`,
+				tenantID, logoContentType, logoData); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(ctx, `DELETE FROM tenant_branding WHERE tenant_id=$1`, tenantID); err != nil {
+			return err
+		}
 		w, err := s.ensureOnboardingWizardTx(ctx, tx, tenantID)
 		if err != nil {
 			return err

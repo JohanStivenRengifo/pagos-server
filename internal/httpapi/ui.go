@@ -47,6 +47,7 @@ type pageData struct {
 	WizardStep            int
 	OnboardingSteps       []onboardingStepView
 	InboundAddress        string
+	HasLogo               bool
 	WizardProvider        string
 	WizardDiagnosis       *onboardingDiagnosis
 	VerificationChallenge *domain.VerificationChallenge

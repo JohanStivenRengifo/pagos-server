@@ -15,6 +15,7 @@ type TenantRepository interface {
 }
 
 type OnboardingWizardRepository interface {
+	TenantBranding(ctx context.Context, tenantID string) (TenantBranding, bool, error)
 	GetOnboardingWizard(ctx context.Context, tenantID string) (OnboardingWizard, bool, error)
 	UpsertOnboardingWizard(ctx context.Context, wizard OnboardingWizard) (OnboardingWizard, error)
 	SaveOnboardingBusiness(ctx context.Context, tenantID string, name string, documentType DocumentType, documentNumber string, logoContentType string, logoData []byte) (Tenant, error)

@@ -35,29 +35,34 @@ type TenantAccount struct {
 	VerifiedAt  *time.Time
 }
 
+type TenantBranding struct {
+	TenantID        string
+	LogoContentType string
+	LogoData        []byte
+	UpdatedAt       time.Time
+}
+
 type Tenant struct {
-	ID                   string
-	Status               TenantStatus
-	RegisteredEmail      string
-	AccountSuffix        string
-	BusinessName         string
-	DocumentType         DocumentType
-	DocumentNumber       string
-	LogoContentType      string
-	LogoData             []byte
+	ID                    string
+	Status                TenantStatus
+	RegisteredEmail       string
+	AccountSuffix         string
+	BusinessName          string
+	DocumentType          DocumentType
+	DocumentNumber        string
 	OnboardingCompletedAt *time.Time
-	InboundRisk          string
-	InboundAddress       string
-	Plan                 string
-	APIRateLimit         int
-	APIRateWindowSeconds int64
-	IntentTTL            time.Duration
-	GraceWindow          time.Duration
-	RawRetention         time.Duration
-	ParsedRetention      time.Duration
-	EmailProvider        string
-	MailPolicies         []MailSenderPolicy
-	Accounts             []TenantAccount
+	InboundRisk           string
+	InboundAddress        string
+	Plan                  string
+	APIRateLimit          int
+	APIRateWindowSeconds  int64
+	IntentTTL             time.Duration
+	GraceWindow           time.Duration
+	RawRetention          time.Duration
+	ParsedRetention       time.Duration
+	EmailProvider         string
+	MailPolicies          []MailSenderPolicy
+	Accounts              []TenantAccount
 }
 
 type TenantLifecycleUpdate struct {

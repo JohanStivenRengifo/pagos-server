@@ -222,8 +222,11 @@ func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID
 			VALUES ($1, $2, $3, $4)
 			RETURNING id::text`, tenantID, accountID, amount, challenge.ExpiresAt).Scan(&challenge.ID); err != nil {
 			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.ConstraintName == "uq_active_account_verification_challenge" {
-				return ErrVerificationChallengeExists
+			if errors.As(err, &pgErr) {
+				switch pgErr.ConstraintName {
+				case "uq_active_account_verification_challenge", "uq_active_verification_amount":
+					return ErrVerificationChallengeExists
+				}
 			}
 			return err
 		}

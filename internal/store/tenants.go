@@ -27,7 +27,7 @@ const (
 
 const tenantColumns = `
 	id, status, registered_email, account_suffix, business_name, document_type, document_number,
-	logo_content_type, logo_data, onboarding_completed_at, inbound_risk, inbound_address,
+	onboarding_completed_at, inbound_risk, inbound_address,
 	plan, api_rate_limit, api_rate_window_seconds,
 	intent_ttl_seconds, grace_window_seconds, raw_retention_seconds, parsed_retention_seconds,
 	email_provider, mail_policies`
@@ -117,7 +117,7 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 			ttlSeconds, graceSeconds, provider, policyJSON, inboundAddress,
 		).Scan(&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 			&tenant.BusinessName, &docType, &tenant.DocumentNumber,
-			&tenant.LogoContentType, &tenant.LogoData, &tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
+			&tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
 			&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
 			&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			return err
@@ -185,7 +185,7 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	}
 	tenant, err := scanTenant(tx.QueryRow(ctx, `
 		SELECT t.id, t.status, t.registered_email, t.account_suffix, t.business_name, t.document_type, t.document_number,
-			t.logo_content_type, t.logo_data, t.onboarding_completed_at, t.inbound_risk, t.inbound_address,
+			t.onboarding_completed_at, t.inbound_risk, t.inbound_address,
 			t.plan, t.api_rate_limit, t.api_rate_window_seconds,
 			t.intent_ttl_seconds, t.grace_window_seconds, t.raw_retention_seconds, t.parsed_retention_seconds,
 			t.email_provider, t.mail_policies
@@ -214,6 +214,29 @@ func (s *Store) TenantByID(ctx context.Context, id string) (Tenant, bool, error)
 		return Tenant{}, false, nil
 	}
 	return tenant, err == nil, err
+}
+
+func (s *Store) TenantBranding(ctx context.Context, tenantID string) (domain.TenantBranding, bool, error) {
+	var branding domain.TenantBranding
+	var found bool
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT tenant_id, logo_content_type, logo_data, updated_at
+			FROM tenant_branding WHERE tenant_id=$1`, tenantID).
+			Scan(&branding.TenantID, &branding.LogoContentType, &branding.LogoData, &branding.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		return domain.TenantBranding{}, false, err
+	}
+	return branding, found, nil
 }
 
 func (s *Store) TenantByAPIKey(ctx context.Context, key string) (Tenant, bool, error) {
@@ -305,7 +328,7 @@ func scanTenant(row pgx.Row) (Tenant, error) {
 	if err := row.Scan(
 		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
 		&tenant.BusinessName, &docType, &tenant.DocumentNumber,
-		&tenant.LogoContentType, &tenant.LogoData, &tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
+		&tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
 		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
 		&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
 	); err != nil {

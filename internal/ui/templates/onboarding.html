@@ -44,7 +44,7 @@
         <label for="logo">Logo (opcional)</label>
         <input id="logo" name="logo" type="file" accept="image/png,image/jpeg,image/gif">
         <p class="hint">PNG, JPEG o GIF. Máximo 512 KB. La imagen se procesa para eliminar metadatos.</p>
-        {{if and .Tenant .Tenant.LogoContentType}}<p class="hint">Ya tienes un logo guardado. Sube otro solo si quieres cambiarlo.</p>{{end}}
+        {{if .HasLogo}}<p class="hint">Ya tienes un logo guardado. Sube otro solo si quieres cambiarlo.</p>{{end}}
       </div>
       <button type="submit">Guardar y continuar</button>
     </form>

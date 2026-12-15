@@ -44,6 +44,7 @@ type fakeStore struct {
 	challengeTenant              string
 	challengeAccount             string
 	onboardingWizards            map[string]domain.OnboardingWizard
+	branding                     map[string]domain.TenantBranding
 	revoked                      map[string]bool
 	metrics                      *observability.MailMetrics
 	webhookEndpoints             map[string][]domain.WebhookEndpoint
@@ -145,6 +146,7 @@ func newFakeStore() *fakeStore {
 		sessionsByID:      make(map[string]domain.PersonSession),
 		authRateCounts:    make(map[string]int),
 		onboardingWizards: make(map[string]domain.OnboardingWizard),
+		branding:          make(map[string]domain.TenantBranding),
 	}
 }
 

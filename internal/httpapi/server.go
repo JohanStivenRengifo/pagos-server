@@ -15,6 +15,7 @@ type APIStore interface {
 	Ping(ctx context.Context) error
 	TenantByAPIKey(ctx context.Context, key string) (domain.Tenant, bool, error)
 	TenantByID(ctx context.Context, id string) (domain.Tenant, bool, error)
+	TenantBranding(ctx context.Context, tenantID string) (domain.TenantBranding, bool, error)
 	ResolveAPIKey(ctx context.Context, key string) (domain.APIKeyResolution, bool, error)
 	ConsumeAPIRateLimit(ctx context.Context, tenantID string, limit int, window time.Duration, now time.Time) (domain.APIRateLimitDecision, error)
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)

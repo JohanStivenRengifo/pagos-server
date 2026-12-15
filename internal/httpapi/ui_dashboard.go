@@ -382,8 +382,8 @@ func (s *Server) onboardingAction(w http.ResponseWriter, r *http.Request) {
 			logoCT, logoData = ct, clean
 		} else if errors.Is(ferr, http.ErrMissingFile) || errors.Is(ferr, http.ErrNotMultipart) {
 			// keep existing logo
-			if t, found, terr := s.store.TenantByID(ctx, tenantID); terr == nil && found {
-				logoCT, logoData = t.LogoContentType, t.LogoData
+			if branding, found, berr := s.store.TenantBranding(ctx, tenantID); berr == nil && found {
+				logoCT, logoData = branding.LogoContentType, branding.LogoData
 			}
 		} else {
 			errMsg = "No pudimos leer el logo."
@@ -519,11 +519,16 @@ func (s *Server) onboardingEvents(w http.ResponseWriter, r *http.Request) {
 			eventID = n
 		}
 	}
+	var lastPayload string
 	send := func() bool {
 		payload, err := s.onboardingEventPayload(r, session)
 		if err != nil {
 			return false
 		}
+		if string(payload) == lastPayload {
+			return true
+		}
+		lastPayload = string(payload)
 		eventID++
 		if _, err := fmt.Fprintf(w, "id: %d\nevent: onboarding\ndata: %s\n\n", eventID, payload); err != nil {
 			return false
@@ -577,7 +582,7 @@ func (s *Server) onboardingEventPayload(r *http.Request, session ui.Session) ([]
 			break
 		}
 	}
-	diag := s.onboardingDiagnosis(ctx, tenantID)
+	diag := s.onboardingDiagnosis(ctx, tenantID, wiz.TestVerificationStartedAt)
 	if !verified && wiz.TestVerificationStartedAt != nil {
 		hasActive := false
 		for i := range accounts {
@@ -615,6 +620,7 @@ func (s *Server) buildOnboardingPageData(r *http.Request, session ui.Session, er
 		t := tenant
 		tptr = &t
 	}
+	branding, hasBranding, _ := s.store.TenantBranding(ctx, tenantID)
 	code, codeFound, _ := s.store.LatestGmailConfirmation(ctx, tenantID, time.Now())
 	inboundAddr, _, _ := s.store.CurrentInboundAddress(ctx, tenantID)
 	step := wiz.CurrentStep
@@ -622,7 +628,7 @@ func (s *Server) buildOnboardingPageData(r *http.Request, session ui.Session, er
 		step = 6 // all steps done; the completed panel takes over
 	}
 	steps := buildOnboardingSteps(step)
-	diag := s.onboardingDiagnosis(ctx, tenantID)
+	diag := s.onboardingDiagnosis(ctx, tenantID, wiz.TestVerificationStartedAt)
 	var challenge *domain.VerificationChallenge
 	if c, ok := s.latestActiveVerificationChallenge(ctx, tenantID, accounts); ok {
 		cc := c
@@ -643,7 +649,8 @@ func (s *Server) buildOnboardingPageData(r *http.Request, session ui.Session, er
 		Title: "Onboarding", Session: &session, CSRFToken: session.CSRFToken,
 		Accounts: accounts, GmailCode: code, GmailFound: codeFound,
 		Wizard: &wiz, Tenant: tptr, WizardStep: step, OnboardingSteps: steps,
-		InboundAddress: inboundAddr, WizardProvider: string(wiz.ProviderChoice),
+		InboundAddress: inboundAddr, HasLogo: hasBranding && len(branding.LogoData) > 0,
+		WizardProvider:  string(wiz.ProviderChoice),
 		WizardDiagnosis: diag, VerificationChallenge: challenge,
 		Error: errMsg, Success: successMsg,
 	}
@@ -667,11 +674,14 @@ func buildOnboardingSteps(current int) []onboardingStepView {
 	return out
 }
 
-func (s *Server) onboardingDiagnosis(ctx context.Context, tenantID string) *onboardingDiagnosis {
+func (s *Server) onboardingDiagnosis(ctx context.Context, tenantID string, since *time.Time) *onboardingDiagnosis {
 	diag := &onboardingDiagnosis{}
 	msgs, err := s.store.ListInboundMessages(ctx, tenantID, "", 20, 0)
 	if err == nil {
 		for _, m := range msgs {
+			if since != nil && m.ReceivedAt.Before(*since) {
+				continue
+			}
 			diag.AnyMailArrived = true
 			if m.Status == "REJECTED_AUTH" || m.Status == "DKIM_BODY_MODIFIED" {
 				diag.DKIMFailed = true

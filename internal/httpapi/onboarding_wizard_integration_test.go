@@ -168,9 +168,9 @@ func TestOnboardingWizardEndToEndWithRealStore(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("save_business with logo: %d %s", rec.Code, rec.Body.String())
 	}
-	stored, found, err := repo.TenantByID(ctx, tenant.ID)
-	if err != nil || !found || stored.LogoContentType != "image/png" || !bytes.HasPrefix(stored.LogoData, []byte("\x89PNG")) {
-		t.Fatalf("logo not re-encoded to png: type=%q bytes=%d err=%v", stored.LogoContentType, len(stored.LogoData), err)
+	branding, hasBranding, err := repo.TenantBranding(ctx, tenant.ID)
+	if err != nil || !hasBranding || branding.LogoContentType != "image/png" || !bytes.HasPrefix(branding.LogoData, []byte("\x89PNG")) {
+		t.Fatalf("logo not re-encoded to png: type=%q bytes=%d err=%v", branding.LogoContentType, len(branding.LogoData), err)
 	}
 
 	// Resume after "leaving" - new GET should be step 2
@@ -216,6 +216,10 @@ func TestOnboardingWizardEndToEndWithRealStore(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("save_provider ack: %d %s", rec.Code, rec.Body.String())
+	}
+	riskedTenant, found, err := repo.TenantByID(ctx, tenant.ID)
+	if err != nil || !found || riskedTenant.InboundRisk != domain.InboundRiskDKIMBodyModified {
+		t.Fatalf("inbound risk = %q, found=%v, err=%v; want %s", riskedTenant.InboundRisk, found, err, domain.InboundRiskDKIMBodyModified)
 	}
 
 	// Step 4: page shows inbound address and gmail code text
@@ -353,6 +357,32 @@ func TestOnboardingWizardEndToEndWithRealStore(t *testing.T) {
 	if !strings.Contains(body, "Crear mi primer cobro") {
 		t.Fatalf("missing CTA: %s", body)
 	}
+
+	// Finish the wizard: the completed state is persisted and the panel renders.
+	form = url.Values{"csrf_token": {csrf}, "_csrf": {csrf}, "action": {"complete_onboarding"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/onboarding", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", cookie)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/intents" {
+		t.Fatalf("complete_onboarding: %d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	wizard, found, err := repo.GetOnboardingWizard(ctx, tenant.ID)
+	if err != nil || !found || wizard.CompletedAt == nil {
+		t.Fatalf("wizard not completed: %+v found=%v err=%v", wizard, found, err)
+	}
+	getRec = httptest.NewRecorder()
+	getReq = httptest.NewRequest(http.MethodGet, "/onboarding", nil)
+	getReq.Header.Set("Cookie", cookie)
+	handler.ServeHTTP(getRec, getReq)
+	body = getRec.Body.String()
+	if !strings.Contains(body, "Onboarding completado") {
+		t.Fatalf("missing completed panel: %s", body)
+	}
+	if strings.Contains(body, "Paso 5: Prueba de verificación") {
+		t.Fatalf("completed wizard still renders the step panel: %s", body)
+	}
 }
 
 func TestOnboardingWizardResumeAfterNewSession(t *testing.T) {
@@ -463,9 +493,16 @@ func TestOnboardingWizardDiagnosisScenarios(t *testing.T) {
 	post(url.Values{"csrf_token": {csrf}, "_csrf": {csrf}, "action": {"save_account"}, "last4": {"3333"}, "breb_key_type": {"CELULAR"}, "breb_key": {"3001234567"}})
 	post(url.Values{"csrf_token": {csrf}, "_csrf": {csrf}, "action": {"save_provider"}, "provider": {"GMAIL"}})
 	post(url.Values{"csrf_token": {csrf}, "_csrf": {csrf}, "action": {"advance_gmail"}})
+
+	// Mail that arrived before the attempt started must not count for its diagnosis.
+	old := testutil.SignDKIM(t, "attacker.com", "forwarding-noreply@google.com", tenant.InboundAddress,
+		time.Now().UTC().Format(http.TimeFormat), "<old-diag@google.com>", "Gmail Forwarding Confirmation", "code 11111111", []string{"from", "to", "date", "message-id"})
+	if err := inbound.NewService(repo, old.LookupTXT).Ingest(ctx, tenant.ID, old.Raw); err != nil {
+		t.Fatalf("old ingest: %v", err)
+	}
 	post(url.Values{"csrf_token": {csrf}, "_csrf": {csrf}, "action": {"start_verification"}})
 
-	// No mail arrived diagnosis
+	// No mail arrived since the attempt started, even though an older mail exists
 	getRec := httptest.NewRecorder()
 	getReq := httptest.NewRequest(http.MethodGet, "/onboarding", nil)
 	getReq.Header.Set("Cookie", cookie)
@@ -565,8 +602,14 @@ func TestOnboardingWizardRoleRestrictions(t *testing.T) {
 	}
 
 	cashierCookie, cashierCSRF := seedUISession(t, repo, tenant.ID, "cashier@example.com", domain.RoleCashier)
-	// Cashier can GET onboarding? GET is allowed for any authenticated session in uiSession, but actions are role-restricted.
-	// POST should be forbidden for cashier
+	// GET is allowed for any authenticated member; POST actions are OWNER/ADMIN only.
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "/onboarding", nil)
+	getReq.Header.Set("Cookie", cashierCookie)
+	handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("cashier GET /onboarding = %d, want 200", getRec.Code)
+	}
 	form := url.Values{"csrf_token": {cashierCSRF}, "_csrf": {cashierCSRF}, "action": {"save_business"}, "business_name": {"X"}, "document_type": {"NIT"}, "document_number": {"900123456"}}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/onboarding", strings.NewReader(form.Encode()))
@@ -575,5 +618,16 @@ func TestOnboardingWizardRoleRestrictions(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cashier should be forbidden: %d %s", rec.Code, rec.Body.String())
+	}
+
+	ownerCookie, ownerCSRF := seedUISession(t, repo, tenant.ID, "owner@example.com", domain.RoleOwner)
+	form = url.Values{"csrf_token": {ownerCSRF}, "_csrf": {ownerCSRF}, "action": {"save_business"}, "business_name": {"Negocio"}, "document_type": {"NIT"}, "document_number": {"900123456"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/onboarding", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", ownerCookie)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("owner save_business = %d %s, want redirect", rec.Code, rec.Body.String())
 	}
 }

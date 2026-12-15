@@ -200,9 +200,17 @@ func (f *fakeStore) SaveOnboardingBusiness(_ context.Context, tenantID string, n
 	t.BusinessName = name
 	t.DocumentType = documentType
 	t.DocumentNumber = documentNumber
-	t.LogoContentType = logoContentType
-	t.LogoData = logoData
+	if len(logoData) > 0 {
+		f.branding[tenantID] = domain.TenantBranding{TenantID: tenantID, LogoContentType: logoContentType, LogoData: logoData}
+	} else {
+		delete(f.branding, tenantID)
+	}
 	return t, nil
+}
+
+func (f *fakeStore) TenantBranding(_ context.Context, tenantID string) (domain.TenantBranding, bool, error) {
+	branding, ok := f.branding[tenantID]
+	return branding, ok, nil
 }
 
 func (f *fakeStore) SaveOnboardingAccount(_ context.Context, tenantID, bank, last4, key string, keyType domain.BrebKeyType) (domain.TenantAccount, error) {
