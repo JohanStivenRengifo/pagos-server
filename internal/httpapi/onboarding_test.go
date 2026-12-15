@@ -11,6 +11,7 @@ import (
 
 	"pagos/internal/domain"
 	"pagos/internal/store"
+	"pagos/internal/ui"
 )
 
 func (f *fakeStore) ListTenantAccounts(_ context.Context, tenantID string) ([]domain.TenantAccount, error) {
@@ -168,4 +169,141 @@ func httptestRequest(t *testing.T, handler http.Handler, method, path, token, bo
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 	return recorder
+}
+
+func (f *fakeStore) GetOnboardingWizard(_ context.Context, tenantID string) (domain.OnboardingWizard, bool, error) {
+	if f.onboardingWizards == nil {
+		return domain.OnboardingWizard{}, false, nil
+	}
+	w, ok := f.onboardingWizards[tenantID]
+	return w, ok, nil
+}
+
+func (f *fakeStore) UpsertOnboardingWizard(_ context.Context, wizard domain.OnboardingWizard) (domain.OnboardingWizard, error) {
+	if f.onboardingWizards == nil {
+		f.onboardingWizards = make(map[string]domain.OnboardingWizard)
+	}
+	if wizard.UpdatedAt.IsZero() {
+		wizard.UpdatedAt = time.Now().UTC()
+	}
+	f.onboardingWizards[wizard.TenantID] = wizard
+	return wizard, nil
+}
+
+func (f *fakeStore) SaveOnboardingBusiness(_ context.Context, tenantID string, name string, documentType domain.DocumentType, documentNumber string, logoContentType string, logoData []byte) (domain.Tenant, error) {
+	t := f.tenants["key-a"]
+	for _, v := range f.tenants {
+		if v.ID == tenantID {
+			t = v
+		}
+	}
+	t.BusinessName = name
+	t.DocumentType = documentType
+	t.DocumentNumber = documentNumber
+	t.LogoContentType = logoContentType
+	t.LogoData = logoData
+	return t, nil
+}
+
+func (f *fakeStore) SaveOnboardingAccount(_ context.Context, tenantID, bank, last4, key string, keyType domain.BrebKeyType) (domain.TenantAccount, error) {
+	acct := domain.TenantAccount{TenantID: tenantID, Bank: bank, Last4: last4, Key: key, BrebKeyType: keyType}
+	if f.accounts == nil {
+		f.accounts = make(map[string][]domain.TenantAccount)
+	}
+	f.accounts[tenantID] = []domain.TenantAccount{acct}
+	return acct, nil
+}
+
+func (f *fakeStore) SaveOnboardingProvider(_ context.Context, tenantID string, provider domain.ProviderChoice, acknowledgeRisk bool) (domain.Tenant, error) {
+	t := f.tenants["key-a"]
+	for _, v := range f.tenants {
+		if v.ID == tenantID {
+			t = v
+		}
+	}
+	t.EmailProvider = string(provider)
+	if acknowledgeRisk && provider.Risky() {
+		t.InboundRisk = domain.InboundRiskDKIMBodyModified
+	} else if !provider.Risky() {
+		t.InboundRisk = ""
+	}
+	return t, nil
+}
+
+func (f *fakeStore) CompleteOnboarding(_ context.Context, tenantID string) (domain.OnboardingWizard, error) {
+	if f.onboardingWizards == nil {
+		f.onboardingWizards = make(map[string]domain.OnboardingWizard)
+	}
+	w := f.onboardingWizards[tenantID]
+	now := time.Now().UTC()
+	w.TenantID = tenantID
+	w.CompletedAt = &now
+	w.CurrentStep = 5
+	w.UpdatedAt = now
+	f.onboardingWizards[tenantID] = w
+	return w, nil
+}
+func (f *fakeStore) TenantByID(_ context.Context, id string) (domain.Tenant, bool, error) {
+	for _, t := range f.tenants {
+		if t.ID == id {
+			return t, true, nil
+		}
+	}
+	// also check by lifecycleTenant
+	if f.lifecycleTenant.ID == id {
+		return f.lifecycleTenant, true, nil
+	}
+	return domain.Tenant{}, false, nil
+}
+
+func (f *fakeStore) CurrentInboundAddress(_ context.Context, tenantID string) (string, bool, error) {
+	for _, t := range f.tenants {
+		if t.ID == tenantID {
+			if t.InboundAddress != "" {
+				return t.InboundAddress, true, nil
+			}
+			return "t_fake@" + "in.example.com", true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func TestOnboardingEventPayloadSnapshot(t *testing.T) {
+	const tenantID = "11111111-1111-4111-8111-111111111111"
+	fake := newFakeStore()
+	fake.onboardingWizards[tenantID] = domain.OnboardingWizard{TenantID: tenantID, CurrentStep: 5}
+	fake.inbound["mismatch"] = store.InboundMessage{ID: "mismatch", TenantID: tenantID, Status: "REJECTED_FOREIGN_ACCOUNT"}
+	server := newServer(fake, "admin-token-1234567890123456789012", 100, 9999, nil)
+	r := httptest.NewRequest(http.MethodGet, "/onboarding/events", nil)
+	payload, err := server.onboardingEventPayload(r, ui.Session{TenantID: tenantID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		GmailCode   string `json:"gmail_code"`
+		GmailFound  bool   `json:"gmail_found"`
+		CurrentStep int    `json:"current_step"`
+		Diagnosis   struct {
+			AnyMailArrived  bool
+			AccountMismatch bool
+		} `json:"diagnosis"`
+	}
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.GmailCode != "12345678" || !got.GmailFound || got.CurrentStep != 5 {
+		t.Fatalf("payload = %+v", got)
+	}
+	if !got.Diagnosis.AnyMailArrived || !got.Diagnosis.AccountMismatch {
+		t.Fatalf("diagnosis = %+v, want mail arrived and account mismatch", got.Diagnosis)
+	}
+}
+
+func (f *fakeStore) LatestActiveVerificationChallenge(_ context.Context, tenantID, accountID string) (domain.VerificationChallenge, bool, error) {
+	if f.challenge.TenantID == tenantID && f.challenge.AccountID == accountID && f.challenge.ID != "" {
+		if f.challenge.ExpiresAt.After(time.Now()) {
+			return f.challenge, true, nil
+		}
+	}
+	return domain.VerificationChallenge{}, false, nil
 }

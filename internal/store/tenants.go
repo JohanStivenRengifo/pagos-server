@@ -26,12 +26,14 @@ const (
 )
 
 const tenantColumns = `
-	id, status, registered_email, account_suffix, plan, api_rate_limit, api_rate_window_seconds,
+	id, status, registered_email, account_suffix, business_name, document_type, document_number,
+	logo_content_type, logo_data, onboarding_completed_at, inbound_risk, inbound_address,
+	plan, api_rate_limit, api_rate_window_seconds,
 	intent_ttl_seconds, grace_window_seconds, raw_retention_seconds, parsed_retention_seconds,
 	email_provider, mail_policies`
 
 const tenantAccountColumns = `
-	id, tenant_id, bank, acct_last4, account_key, verified, verified_at`
+	id, tenant_id, bank, acct_last4, account_key, breb_key_type, verified, verified_at`
 
 func defaultMailPolicies() []MailSenderPolicy {
 	return []MailSenderPolicy{
@@ -103,28 +105,35 @@ func (s *Store) CreateTenant(ctx context.Context, input NewTenant) (CreatedTenan
 	var tenant Tenant
 	var rawRetentionSeconds, parsedRetentionSeconds int64
 	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		inboundAddress := "t_" + inboundToken + "@" + domainName
+		var docType string
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO tenants
 				(id, registered_email, account_suffix, inbound_token_hash, api_key_hash, inbound_domain,
-				 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				 intent_ttl_seconds, grace_window_seconds, email_provider, mail_policies, inbound_address)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			RETURNING `+tenantColumns,
 			tenantID, email, input.AccountSuffix, inboundHash[:], apiKey.hash[:], domainName,
-			ttlSeconds, graceSeconds, provider, policyJSON,
+			ttlSeconds, graceSeconds, provider, policyJSON, inboundAddress,
 		).Scan(&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
+			&tenant.BusinessName, &docType, &tenant.DocumentNumber,
+			&tenant.LogoContentType, &tenant.LogoData, &tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
 			&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
 			&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies); err != nil {
 			return err
 		}
+		tenant.DocumentType = domain.DocumentType(docType)
 		var account TenantAccount
+		var brebType string
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO tenant_accounts (tenant_id, bank, acct_last4, account_key)
 			VALUES ($1, 'BANCOLOMBIA', $2, $3)
 			RETURNING `+tenantAccountColumns,
 			tenant.ID, input.AccountSuffix, accountKey,
-		).Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+		).Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &brebType, &account.Verified, &account.VerifiedAt); err != nil {
 			return err
 		}
+		account.BrebKeyType = domain.BrebKeyType(brebType)
 		tenant.Accounts = []TenantAccount{account}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO inbound_addresses (tenant_id, token_hash) VALUES ($1, $2)`, tenant.ID, inboundHash[:]); err != nil {
@@ -174,21 +183,16 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.inbound_token_hash', $1, true)`, hex.EncodeToString(hash[:])); err != nil {
 		return Tenant{}, false, err
 	}
-	var tenant Tenant
-	var ttlSeconds, graceSeconds, rawRetentionSeconds, parsedRetentionSeconds int64
-	err = tx.QueryRow(ctx, `
-		SELECT t.id, t.status, t.registered_email, t.account_suffix, t.plan,
-			t.api_rate_limit, t.api_rate_window_seconds, t.intent_ttl_seconds,
-			t.grace_window_seconds, t.raw_retention_seconds, t.parsed_retention_seconds,
+	tenant, err := scanTenant(tx.QueryRow(ctx, `
+		SELECT t.id, t.status, t.registered_email, t.account_suffix, t.business_name, t.document_type, t.document_number,
+			t.logo_content_type, t.logo_data, t.onboarding_completed_at, t.inbound_risk, t.inbound_address,
+			t.plan, t.api_rate_limit, t.api_rate_window_seconds,
+			t.intent_ttl_seconds, t.grace_window_seconds, t.raw_retention_seconds, t.parsed_retention_seconds,
 			t.email_provider, t.mail_policies
 		FROM tenants t
 		JOIN inbound_addresses a ON a.tenant_id=t.id
 		WHERE a.token_hash=$1 AND t.inbound_domain=$2 AND t.status <> 'DELETED'
-		  AND (a.revoked_at IS NULL OR a.revoked_at > now())`, hash[:], address[at+1:]).Scan(
-		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
-		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
-		&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
-	)
+		  AND (a.revoked_at IS NULL OR a.revoked_at > now())`, hash[:], address[at+1:]))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, false, nil
 	}
@@ -198,10 +202,6 @@ func (s *Store) TenantByInboundAddress(ctx context.Context, address string) (Ten
 	if err := tx.Commit(ctx); err != nil {
 		return Tenant{}, false, err
 	}
-	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
-	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
-	tenant.RawRetention = time.Duration(rawRetentionSeconds) * time.Second
-	tenant.ParsedRetention = time.Duration(parsedRetentionSeconds) * time.Second
 	if err := s.loadTenantAccounts(ctx, &tenant); err != nil {
 		return Tenant{}, false, err
 	}
@@ -301,13 +301,17 @@ func (s *Store) tenantBy(ctx context.Context, query string, args ...any) (Tenant
 func scanTenant(row pgx.Row) (Tenant, error) {
 	var tenant Tenant
 	var ttlSeconds, graceSeconds, rawRetentionSeconds, parsedRetentionSeconds int64
+	var docType string
 	if err := row.Scan(
 		&tenant.ID, &tenant.Status, &tenant.RegisteredEmail, &tenant.AccountSuffix,
+		&tenant.BusinessName, &docType, &tenant.DocumentNumber,
+		&tenant.LogoContentType, &tenant.LogoData, &tenant.OnboardingCompletedAt, &tenant.InboundRisk, &tenant.InboundAddress,
 		&tenant.Plan, &tenant.APIRateLimit, &tenant.APIRateWindowSeconds, &ttlSeconds,
 		&graceSeconds, &rawRetentionSeconds, &parsedRetentionSeconds, &tenant.EmailProvider, &tenant.MailPolicies,
 	); err != nil {
 		return Tenant{}, err
 	}
+	tenant.DocumentType = domain.DocumentType(docType)
 	tenant.IntentTTL = time.Duration(ttlSeconds) * time.Second
 	tenant.GraceWindow = time.Duration(graceSeconds) * time.Second
 	tenant.RawRetention = time.Duration(rawRetentionSeconds) * time.Second
@@ -324,9 +328,11 @@ func (s *Store) loadTenantAccounts(ctx context.Context, tenant *Tenant) error {
 		defer rows.Close()
 		for rows.Next() {
 			var account TenantAccount
-			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+			var brebType string
+			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &brebType, &account.Verified, &account.VerifiedAt); err != nil {
 				return err
 			}
+			account.BrebKeyType = domain.BrebKeyType(brebType)
 			tenant.Accounts = append(tenant.Accounts, account)
 		}
 		return rows.Err()

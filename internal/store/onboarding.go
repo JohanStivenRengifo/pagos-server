@@ -27,9 +27,11 @@ func (s *Store) ListTenantAccounts(ctx context.Context, tenantID string) ([]Tena
 		defer rows.Close()
 		for rows.Next() {
 			var account TenantAccount
-			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+			var brebType string
+			if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &brebType, &account.Verified, &account.VerifiedAt); err != nil {
 				return err
 			}
+			account.BrebKeyType = domain.BrebKeyType(brebType)
 			accounts = append(accounts, account)
 		}
 		return rows.Err()
@@ -159,7 +161,8 @@ func (s *Store) RotateInboundAddress(ctx context.Context, tenantID string, overl
 			RETURNING id::text`, tenantID, hash[:]).Scan(&addressID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tenants SET inbound_token_hash=$2 WHERE id=$1`, tenantID, hash[:]); err != nil {
+		address = "t_" + token + "@" + inboundDomain
+		if _, err := tx.Exec(ctx, `UPDATE tenants SET inbound_token_hash=$2, inbound_address=$3 WHERE id=$1`, tenantID, hash[:], address); err != nil {
 			return err
 		}
 		if err := writeAuditTx(ctx, tx, tenantID, "tenant.inbound_address.rotate", "tenant", tenantID, map[string]any{
@@ -167,22 +170,20 @@ func (s *Store) RotateInboundAddress(ctx context.Context, tenantID string, overl
 		}); err != nil {
 			return err
 		}
-		address = "t_" + token + "@" + inboundDomain
 		return nil
 	})
 	return address, err
 }
 
 func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (VerificationChallenge, error) {
-	amount, err := randomVerificationAmount(minAmountCents, maxAmountCents)
-	if err != nil {
-		return VerificationChallenge{}, err
+	if minAmountCents < 1 || maxAmountCents < minAmountCents {
+		return VerificationChallenge{}, fmt.Errorf("%w: invalid verification amount range", ErrInvalidInput)
 	}
 	now := time.Now().UTC()
 	challenge := VerificationChallenge{
-		TenantID: tenantID, AccountID: accountID, AmountCents: amount, CreatedAt: now, ExpiresAt: now.Add(verificationChallengeTTL),
+		TenantID: tenantID, AccountID: accountID, CreatedAt: now, ExpiresAt: now.Add(verificationChallengeTTL),
 	}
-	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var status domain.TenantStatus
 		if err := tx.QueryRow(ctx, `SELECT status FROM tenants WHERE id=$1 FOR UPDATE`, tenantID).Scan(&status); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -206,11 +207,16 @@ func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID
 		superseded, err := tx.Exec(ctx, `
 			UPDATE account_verification_challenges
 			SET superseded_at=clock_timestamp()
-			WHERE tenant_id=$1 AND account_id=$2 AND consumed_at IS NULL AND superseded_at IS NULL
-			  AND expires_at <= clock_timestamp()`, tenantID, accountID)
+			WHERE tenant_id=$1 AND consumed_at IS NULL AND superseded_at IS NULL
+			  AND expires_at <= clock_timestamp()`, tenantID)
 		if err != nil {
 			return err
 		}
+		amount, err := uniqueVerificationAmount(ctx, tx, tenantID, minAmountCents, maxAmountCents)
+		if err != nil {
+			return err
+		}
+		challenge.AmountCents = amount
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO account_verification_challenges (tenant_id, account_id, amount_cents, expires_at)
 			VALUES ($1, $2, $3, $4)
@@ -228,6 +234,31 @@ func (s *Store) CreateAccountVerificationChallenge(ctx context.Context, tenantID
 	return challenge, err
 }
 
+func uniqueVerificationAmount(ctx context.Context, tx pgx.Tx, tenantID string, minAmountCents, maxAmountCents int64) (int64, error) {
+	span := maxAmountCents - minAmountCents + 1
+	if span < 1 {
+		return 0, fmt.Errorf("%w: invalid verification amount range", ErrInvalidInput)
+	}
+	for i := int64(0); i < span && i < 200; i++ {
+		amount, err := randomVerificationAmount(minAmountCents, maxAmountCents)
+		if err != nil {
+			return 0, err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM account_verification_challenges
+				WHERE tenant_id=$1 AND consumed_at IS NULL AND superseded_at IS NULL AND expires_at > now() AND amount_cents=$2
+			)`, tenantID, amount).Scan(&exists); err != nil {
+			return 0, err
+		}
+		if !exists {
+			return amount, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no unique verification amount available", ErrInvalidInput)
+}
+
 func randomVerificationAmount(minAmountCents, maxAmountCents int64) (int64, error) {
 	if minAmountCents < 1 || maxAmountCents < minAmountCents {
 		return 0, fmt.Errorf("%w: invalid verification amount range", ErrInvalidInput)
@@ -239,4 +270,49 @@ func randomVerificationAmount(minAmountCents, maxAmountCents int64) (int64, erro
 		return 0, fmt.Errorf("generate verification amount: %w", err)
 	}
 	return new(big.Int).Add(big.NewInt(minAmountCents), offset).Int64(), nil
+}
+
+func (s *Store) CurrentInboundAddress(ctx context.Context, tenantID string) (string, bool, error) {
+	var address string
+	var found bool
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT inbound_address FROM tenants WHERE id=$1`, tenantID).Scan(&address)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = address != ""
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return address, found, nil
+}
+
+func (s *Store) LatestActiveVerificationChallenge(ctx context.Context, tenantID, accountID string) (VerificationChallenge, bool, error) {
+	var ch VerificationChallenge
+	var found bool
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, tenant_id, account_id, amount_cents, created_at, expires_at
+			FROM account_verification_challenges
+			WHERE tenant_id=$1 AND account_id=$2 AND consumed_at IS NULL AND superseded_at IS NULL AND expires_at > now()
+			ORDER BY created_at DESC
+			LIMIT 1`, tenantID, accountID).Scan(&ch.ID, &ch.TenantID, &ch.AccountID, &ch.AmountCents, &ch.CreatedAt, &ch.ExpiresAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		return VerificationChallenge{}, false, err
+	}
+	return ch, found, nil
 }

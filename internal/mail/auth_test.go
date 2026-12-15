@@ -171,7 +171,7 @@ func TestObservedDKIMDomainsIncludesRejectedSignatures(t *testing.T) {
 }
 
 func TestAuthenticateGmailConfirmation(t *testing.T) {
-	fixture := testutil.SignDKIM(t, "gmail.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
+	fixture := testutil.SignDKIM(t, "google.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "Your confirmation code is 12345678.",
 		[]string{"from", "to", "date", "message-id"})
@@ -186,7 +186,7 @@ func TestAuthenticateGmailConfirmation(t *testing.T) {
 }
 
 func TestAuthenticateGmailConfirmationRejectsForgedSender(t *testing.T) {
-	fixture := testutil.SignDKIM(t, "gmail.com", "attacker@gmail.com", "t_secret@in.example.com",
+	fixture := testutil.SignDKIM(t, "google.com", "attacker@gmail.com", "t_secret@in.example.com",
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "12345678",
 		[]string{"from", "to", "date", "message-id"})

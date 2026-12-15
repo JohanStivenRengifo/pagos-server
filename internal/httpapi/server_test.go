@@ -43,6 +43,7 @@ type fakeStore struct {
 	challenge                    domain.VerificationChallenge
 	challengeTenant              string
 	challengeAccount             string
+	onboardingWizards            map[string]domain.OnboardingWizard
 	revoked                      map[string]bool
 	metrics                      *observability.MailMetrics
 	webhookEndpoints             map[string][]domain.WebhookEndpoint
@@ -93,10 +94,10 @@ type fakeStore struct {
 	rateLimitCalls               int
 	rateLimitErr                 error
 	// auth
-	otpChallenges     []domain.OTPChallenge
-	personSessions    map[[32]byte]domain.PersonSession
-	sessionsByID      map[string]domain.PersonSession
-	authRateCounts    map[string]int
+	otpChallenges  []domain.OTPChallenge
+	personSessions map[[32]byte]domain.PersonSession
+	sessionsByID   map[string]domain.PersonSession
+	authRateCounts map[string]int
 }
 
 func newFakeStore() *fakeStore {
@@ -130,19 +131,20 @@ func newFakeStore() *fakeStore {
 			"key-orphan":    {Tenant: store.Tenant{Status: domain.TenantActive, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "12121212-1212-4212-8212-121212121212", Scopes: []domain.Scope{domain.ScopeAdmin}, UserID: "13131313-1313-4313-8313-131313131313"},
 			"key-suspended": {Tenant: store.Tenant{Status: domain.TenantSuspended, ID: "11111111-1111-4111-8111-111111111111"}, KeyID: "14141414-1414-4414-8414-141414141414", Scopes: []domain.Scope{domain.ScopeAdmin}},
 		},
-		users:            make(map[string][]domain.User),
-		memberships:      make(map[string][]domain.Membership),
-		apiKeys:          make(map[string][]domain.APIKey),
-		audit:            make(map[string][]domain.AuditEntry),
-		revoked:          make(map[string]bool),
-		metrics:          observability.NewMailMetrics(),
-		webhookEndpoints: make(map[string][]domain.WebhookEndpoint),
-		webhookEvents:    make(map[string][]domain.WebhookEvent),
-		publicPayments:   make(map[string]domain.PublicPayment),
-		rateWindows:      make(map[string]fakeRateWindow),
-		personSessions:   make(map[[32]byte]domain.PersonSession),
-		sessionsByID:     make(map[string]domain.PersonSession),
-		authRateCounts:   make(map[string]int),
+		users:             make(map[string][]domain.User),
+		memberships:       make(map[string][]domain.Membership),
+		apiKeys:           make(map[string][]domain.APIKey),
+		audit:             make(map[string][]domain.AuditEntry),
+		revoked:           make(map[string]bool),
+		metrics:           observability.NewMailMetrics(),
+		webhookEndpoints:  make(map[string][]domain.WebhookEndpoint),
+		webhookEvents:     make(map[string][]domain.WebhookEvent),
+		publicPayments:    make(map[string]domain.PublicPayment),
+		rateWindows:       make(map[string]fakeRateWindow),
+		personSessions:    make(map[[32]byte]domain.PersonSession),
+		sessionsByID:      make(map[string]domain.PersonSession),
+		authRateCounts:    make(map[string]int),
+		onboardingWizards: make(map[string]domain.OnboardingWizard),
 	}
 }
 

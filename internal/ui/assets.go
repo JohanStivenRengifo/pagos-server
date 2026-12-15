@@ -8,12 +8,13 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed static/*
+//go:embed static
 var staticFS embed.FS
 
 func FormatCOP(cents int64) string {
@@ -38,8 +39,20 @@ func FormatCOP(cents int64) string {
 	return formatted
 }
 
+func FormatBogota(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	loc, err := time.LoadLocation("America/Bogota")
+	if err != nil {
+		loc = time.FixedZone("Bogota", -5*60*60)
+	}
+	return t.In(loc).Format("02/01/2006 15:04")
+}
+
 var Templates = template.Must(template.New("").Funcs(template.FuncMap{
-	"formatCOP": FormatCOP,
+	"formatCOP":    FormatCOP,
+	"formatBogota": FormatBogota,
 }).ParseFS(templateFS, "templates/*.html"))
 
 func StaticFS() fs.FS {

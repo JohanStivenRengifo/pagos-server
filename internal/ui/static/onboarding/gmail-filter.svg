@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Ilustración: crear filtro from:notificacionesbancolombia.com">
+  <rect width="720" height="360" fill="#f8fafc"/>
+  <rect x="24" y="24" width="672" height="312" rx="16" fill="#ffffff" stroke="#dbe4ee"/>
+  <text x="48" y="64" font-family="Arial, sans-serif" font-size="20" fill="#0f172a">3. Crea el filtro de reenvío</text>
+  <text x="48" y="96" font-family="Arial, sans-serif" font-size="16" fill="#475569">En «Filtros y direcciones bloqueadas», crea un filtro con:</text>
+  <rect x="48" y="124" width="420" height="44" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="64" y="152" font-family="Arial, sans-serif" font-size="16" fill="#0f172a">De: from:(notificacionesbancolombia.com)</text>
+  <text x="48" y="204" font-family="Arial, sans-serif" font-size="16" fill="#475569">Acción: «Reenviar a» tu dirección de PagaSolo.</text>
+  <rect x="48" y="228" width="320" height="44" rx="10" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="64" y="256" font-family="Arial, sans-serif" font-size="16" fill="#166534">Reenviar a t_xxxxx@in.pagos...</text>
+</svg>

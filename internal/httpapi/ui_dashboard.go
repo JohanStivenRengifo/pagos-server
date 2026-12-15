@@ -1,14 +1,23 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"pagos/internal/domain"
+	"pagos/internal/store"
 	"pagos/internal/ui"
 )
 
@@ -56,7 +65,6 @@ func (s *Server) parseFormOr400(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
-
 
 // --- Intents ---
 
@@ -306,9 +314,7 @@ func (s *Server) onboardingPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	accounts, _ := s.store.ListTenantAccounts(r.Context(), session.TenantID)
-	code, found, _ := s.store.LatestGmailConfirmation(r.Context(), session.TenantID, time.Now())
-	data := pageData{Title: "Onboarding", Session: &session, CSRFToken: session.CSRFToken, Accounts: accounts, GmailCode: code, GmailFound: found, OutlookWarning: true}
+	data := s.buildOnboardingPageData(r, session, "", "")
 	s.renderPage(w, "Onboarding", "onboardingContent", data)
 }
 
@@ -322,29 +328,449 @@ func (s *Server) onboardingAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.parseFormOr400(w, r) {
-		return
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
 	}
 	if !s.checkCSRF(w, r, session) {
 		return
 	}
-	switch strings.TrimSpace(r.FormValue("action")) {
-	case "verify_account":
-		if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
-			s.uiForbidden(w)
-			return
+	action := strings.TrimSpace(r.FormValue("action"))
+	if action == "" {
+		http.Redirect(w, r, "/onboarding", http.StatusSeeOther)
+		return
+	}
+	if !s.uiAllowedRole(session, domain.RoleOwner, domain.RoleAdmin) {
+		s.uiForbidden(w)
+		return
+	}
+	ctx := r.Context()
+	tenantID := session.TenantID
+	var errMsg, successMsg string
+
+	switch action {
+	case "save_business":
+		name := strings.TrimSpace(r.FormValue("business_name"))
+		docType := domain.DocumentType(strings.TrimSpace(r.FormValue("document_type")))
+		docNumber := strings.TrimSpace(r.FormValue("document_number"))
+		var logoCT string
+		var logoData []byte
+		file, header, ferr := r.FormFile("logo")
+		if ferr == nil {
+			defer file.Close()
+			if header.Size > 512*1024 {
+				errMsg = "El logo debe pesar máximo 512 KB."
+				break
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(file, 512*1024+1))
+			if rerr != nil {
+				errMsg = "No pudimos leer el logo."
+				break
+			}
+			if len(raw) > 512*1024 {
+				errMsg = "El logo debe pesar máximo 512 KB."
+				break
+			}
+			ct, clean, lerr := sanitizeLogo(raw)
+			if lerr != nil {
+				errMsg = "El logo debe ser una imagen PNG, JPEG o GIF válida."
+				break
+			}
+			logoCT, logoData = ct, clean
+		} else if errors.Is(ferr, http.ErrMissingFile) || errors.Is(ferr, http.ErrNotMultipart) {
+			// keep existing logo
+			if t, found, terr := s.store.TenantByID(ctx, tenantID); terr == nil && found {
+				logoCT, logoData = t.LogoContentType, t.LogoData
+			}
+		} else {
+			errMsg = "No pudimos leer el logo."
+			break
 		}
-		accountID := strings.TrimSpace(r.FormValue("account_id"))
-		_, err := s.store.CreateAccountVerificationChallenge(r.Context(), session.TenantID, accountID, s.verificationMinCents, s.verificationMaxCents)
+		_, err := s.store.SaveOnboardingBusiness(ctx, tenantID, name, docType, docNumber, logoCT, logoData)
 		if err != nil {
-			accounts, _ := s.store.ListTenantAccounts(r.Context(), session.TenantID)
-			code, found, _ := s.store.LatestGmailConfirmation(r.Context(), session.TenantID, time.Now())
-			s.renderPage(w, "Onboarding", "onboardingContent", pageData{Title: "Onboarding", Session: &session, CSRFToken: session.CSRFToken, Accounts: accounts, GmailCode: code, GmailFound: found, Error: err.Error()})
+			errMsg = onboardingErrMsg(err)
+		}
+	case "save_account":
+		last4 := strings.TrimSpace(r.FormValue("last4"))
+		keyType := domain.BrebKeyType(strings.TrimSpace(r.FormValue("breb_key_type")))
+		keyValue := strings.TrimSpace(r.FormValue("breb_key"))
+		_, err := s.store.SaveOnboardingAccount(ctx, tenantID, "BANCOLOMBIA", last4, keyValue, keyType)
+		if err != nil {
+			errMsg = onboardingErrMsg(err)
+		}
+	case "save_provider":
+		provider := domain.ProviderChoice(strings.ToUpper(strings.TrimSpace(r.FormValue("provider"))))
+		ack := strings.TrimSpace(r.FormValue("acknowledge_risk")) == "1" || strings.TrimSpace(r.FormValue("acknowledge_risk")) == "on"
+		_, err := s.store.SaveOnboardingProvider(ctx, tenantID, provider, ack)
+		if err != nil {
+			errMsg = onboardingErrMsg(err)
+		}
+	case "advance_gmail":
+		wiz, found, _ := s.store.GetOnboardingWizard(ctx, tenantID)
+		if !found {
+			wiz = domain.OnboardingWizard{TenantID: tenantID, CurrentStep: 1}
+		}
+		if wiz.CurrentStep < 5 {
+			wiz.CurrentStep = 5
+			wiz.UpdatedAt = time.Now().UTC()
+			if _, err := s.store.UpsertOnboardingWizard(ctx, wiz); err != nil {
+				errMsg = onboardingErrMsg(err)
+			}
+		}
+	case "start_verification":
+		accounts, _ := s.store.ListTenantAccounts(ctx, tenantID)
+		var target *domain.TenantAccount
+		for i := range accounts {
+			if !accounts[i].Verified {
+				target = &accounts[i]
+				break
+			}
+		}
+		if target == nil && len(accounts) > 0 {
+			target = &accounts[0]
+		}
+		if target == nil {
+			errMsg = "Primero registra tu cuenta Bancolombia en el paso 2."
+			break
+		}
+		if _, err := s.store.CreateAccountVerificationChallenge(ctx, tenantID, target.ID, 100100, 109900); err != nil {
+			errMsg = onboardingErrMsg(err)
+			break
+		}
+		wiz, found, _ := s.store.GetOnboardingWizard(ctx, tenantID)
+		if !found {
+			wiz = domain.OnboardingWizard{TenantID: tenantID, CurrentStep: 5}
+		}
+		if wiz.CurrentStep < 5 {
+			wiz.CurrentStep = 5
+		}
+		wiz.TestVerificationStartedAt = ptrTime(time.Now().UTC())
+		if _, err := s.store.UpsertOnboardingWizard(ctx, wiz); err != nil {
+			errMsg = onboardingErrMsg(err)
+			break
+		}
+		successMsg = "Listo. Haz la transferencia de prueba por el monto exacto."
+	case "generate_inbound_address":
+		if _, err := s.store.RotateInboundAddress(ctx, tenantID, 24*60*60); err != nil {
+			errMsg = onboardingErrMsg(err)
+		} else {
+			successMsg = "Generamos tu dirección de reenvío."
+		}
+	case "complete_onboarding":
+		_, err := s.store.CompleteOnboarding(ctx, tenantID)
+		if err != nil {
+			errMsg = onboardingErrMsg(err)
+		} else {
+			http.Redirect(w, r, "/intents", http.StatusSeeOther)
 			return
 		}
+	case "verify_account":
+		// Backward compatibility for older tests/flows
+		accountID := strings.TrimSpace(r.FormValue("account_id"))
+		_, err := s.store.CreateAccountVerificationChallenge(ctx, tenantID, accountID, s.verificationMinCents, s.verificationMaxCents)
+		if err != nil {
+			errMsg = onboardingErrMsg(err)
+		}
+	default:
+		errMsg = "Acción no válida."
+	}
+
+	if errMsg != "" || successMsg != "" {
+		data := s.buildOnboardingPageData(r, session, errMsg, successMsg)
+		if errMsg != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		s.renderPage(w, "Onboarding", "onboardingContent", data)
+		return
 	}
 	http.Redirect(w, r, "/onboarding", http.StatusSeeOther)
 }
+
+func (s *Server) onboardingEvents(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.currentSession(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if session.TenantID == "" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "retry: 2000\n\n")
+	flusher.Flush()
+
+	eventID := 0
+	if last := strings.TrimSpace(r.Header.Get("Last-Event-ID")); last != "" {
+		if n, err := strconv.Atoi(last); err == nil && n >= 0 {
+			eventID = n
+		}
+	}
+	send := func() bool {
+		payload, err := s.onboardingEventPayload(r, session)
+		if err != nil {
+			return false
+		}
+		eventID++
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: onboarding\ndata: %s\n\n", eventID, payload); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	sendHeartbeat := func() bool {
+		if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	if !send() {
+		return
+	}
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			if !sendHeartbeat() {
+				return
+			}
+		case <-ticker.C:
+			if !send() {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) onboardingEventPayload(r *http.Request, session ui.Session) ([]byte, error) {
+	ctx := r.Context()
+	tenantID := session.TenantID
+	code, found, _ := s.store.LatestGmailConfirmation(ctx, tenantID, time.Now())
+	accounts, _ := s.store.ListTenantAccounts(ctx, tenantID)
+	wiz, ok, _ := s.store.GetOnboardingWizard(ctx, tenantID)
+	if !ok {
+		wiz = domain.OnboardingWizard{TenantID: tenantID, CurrentStep: 1}
+	}
+	verified := false
+	for _, a := range accounts {
+		if a.Verified {
+			verified = true
+			break
+		}
+	}
+	diag := s.onboardingDiagnosis(ctx, tenantID)
+	if !verified && wiz.TestVerificationStartedAt != nil {
+		hasActive := false
+		for i := range accounts {
+			if _, ok, err := s.store.LatestActiveVerificationChallenge(ctx, tenantID, accounts[i].ID); err == nil && ok {
+				hasActive = true
+				break
+			}
+		}
+		if !hasActive {
+			diag.TimedOut = true
+			diag.Message = "Se agotó el tiempo de la prueba. " + diag.Message
+		}
+	}
+	return json.Marshal(map[string]any{
+		"gmail_code":       code,
+		"gmail_found":      found,
+		"current_step":     wiz.CurrentStep,
+		"completed":        wiz.Completed(),
+		"account_verified": verified,
+		"diagnosis":        diag,
+	})
+}
+
+func (s *Server) buildOnboardingPageData(r *http.Request, session ui.Session, errMsg, successMsg string) pageData {
+	ctx := r.Context()
+	tenantID := session.TenantID
+	accounts, _ := s.store.ListTenantAccounts(ctx, tenantID)
+	wiz, ok, _ := s.store.GetOnboardingWizard(ctx, tenantID)
+	if !ok {
+		wiz = domain.OnboardingWizard{TenantID: tenantID, CurrentStep: 1, UpdatedAt: time.Now().UTC()}
+	}
+	tenant, foundTenant, _ := s.store.TenantByID(ctx, tenantID)
+	var tptr *domain.Tenant
+	if foundTenant {
+		t := tenant
+		tptr = &t
+	}
+	code, codeFound, _ := s.store.LatestGmailConfirmation(ctx, tenantID, time.Now())
+	inboundAddr, _, _ := s.store.CurrentInboundAddress(ctx, tenantID)
+	step := wiz.CurrentStep
+	if wiz.Completed() {
+		step = 6 // all steps done; the completed panel takes over
+	}
+	steps := buildOnboardingSteps(step)
+	diag := s.onboardingDiagnosis(ctx, tenantID)
+	var challenge *domain.VerificationChallenge
+	if c, ok := s.latestActiveVerificationChallenge(ctx, tenantID, accounts); ok {
+		cc := c
+		challenge = &cc
+	}
+	verified := false
+	for _, a := range accounts {
+		if a.Verified {
+			verified = true
+			break
+		}
+	}
+	if !verified && challenge == nil && wiz.TestVerificationStartedAt != nil {
+		diag.TimedOut = true
+		diag.Message = "Se agotó el tiempo de la prueba. " + diag.Message
+	}
+	data := pageData{
+		Title: "Onboarding", Session: &session, CSRFToken: session.CSRFToken,
+		Accounts: accounts, GmailCode: code, GmailFound: codeFound,
+		Wizard: &wiz, Tenant: tptr, WizardStep: step, OnboardingSteps: steps,
+		InboundAddress: inboundAddr, WizardProvider: string(wiz.ProviderChoice),
+		WizardDiagnosis: diag, VerificationChallenge: challenge,
+		Error: errMsg, Success: successMsg,
+	}
+	return data
+}
+
+func buildOnboardingSteps(current int) []onboardingStepView {
+	titles := []string{"Tu negocio", "Tu cuenta Bancolombia", "Correo de alertas", "Conectar el reenvío", "Prueba de verificación"}
+	out := make([]onboardingStepView, 0, 5)
+	for i, t := range titles {
+		n := i + 1
+		state := "pending"
+		if n < current {
+			state = "done"
+		}
+		if n == current {
+			state = "current"
+		}
+		out = append(out, onboardingStepView{Number: n, Title: t, State: state})
+	}
+	return out
+}
+
+func (s *Server) onboardingDiagnosis(ctx context.Context, tenantID string) *onboardingDiagnosis {
+	diag := &onboardingDiagnosis{}
+	msgs, err := s.store.ListInboundMessages(ctx, tenantID, "", 20, 0)
+	if err == nil {
+		for _, m := range msgs {
+			diag.AnyMailArrived = true
+			if m.Status == "REJECTED_AUTH" || m.Status == "DKIM_BODY_MODIFIED" {
+				diag.DKIMFailed = true
+			}
+			if m.Status == "REJECTED_FOREIGN_ACCOUNT" || m.Status == "ACCOUNT_UNVERIFIED" {
+				diag.AccountMismatch = true
+			}
+		}
+	}
+	if !diag.AnyMailArrived {
+		diag.Message = "No ha llegado ningún correo a tu dirección. Revisa el reenvío y el filtro en Gmail."
+	} else if diag.AccountMismatch {
+		diag.Message = "Llegó un correo, pero no coincide con la cuenta registrada (últimos 4 dígitos o llave Bre-B)."
+	} else if diag.DKIMFailed {
+		diag.Message = "Llegó un correo, pero falló la verificación DKIM. Si usas Outlook, cambia el correo de alertas a Gmail."
+	} else {
+		diag.Message = "Llegaron correos, pero ninguno coincide con la prueba. Verifica el monto exacto, los últimos 4 dígitos y la llave registrada."
+	}
+	return diag
+}
+
+func (s *Server) latestActiveVerificationChallenge(ctx context.Context, tenantID string, accounts []domain.TenantAccount) (domain.VerificationChallenge, bool) {
+	for i := range accounts {
+		if ch, ok, err := s.store.LatestActiveVerificationChallenge(ctx, tenantID, accounts[i].ID); err == nil && ok {
+			return ch, true
+		}
+	}
+	return domain.VerificationChallenge{}, false
+}
+
+func onboardingErrMsg(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, store.ErrAccountAlreadyVerified):
+		return "La cuenta ya está verificada."
+	case errors.Is(err, store.ErrVerificationChallengeExists):
+		return "Ya tienes una prueba de verificación activa. Revisa el monto pendiente."
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "invalid document number"):
+		return "El número de documento no es válido."
+	case strings.Contains(msg, "business name"):
+		return "El nombre del negocio es obligatorio."
+	case strings.Contains(msg, "invalid Bre-B key type"):
+		return "Selecciona un tipo de llave Bre-B válido."
+	case strings.Contains(msg, "celular"):
+		return "La llave celular debe tener 10 dígitos y empezar por 3."
+	case strings.Contains(msg, "cédula"):
+		return "La llave cédula debe tener entre 5 y 10 dígitos."
+	case strings.Contains(msg, "correo Bre-B"):
+		return "La llave correo debe ser un correo válido."
+	case strings.Contains(msg, "alias"):
+		return "El alias Bre-B debe empezar por @ y usar solo letras, números o guion bajo."
+	case strings.Contains(msg, "invalid last4"):
+		return "Ingresa los últimos 4 dígitos de la cuenta."
+	case strings.Contains(msg, "risky provider requires acknowledgment"):
+		return "Debes confirmar que entiendes el riesgo para continuar con este proveedor."
+	case strings.Contains(msg, "invalid document type"):
+		return "Selecciona el tipo de documento (NIT o cédula)."
+	case strings.Contains(msg, "account key already registered"):
+		return "Esa llave Bre-B ya está registrada en otra cuenta."
+	case strings.Contains(msg, "no unique verification amount"):
+		return "No hay montos de prueba disponibles. Intenta de nuevo."
+	case strings.Contains(msg, "must be verified"):
+		return "Primero verifica tu cuenta con la transferencia de prueba."
+	case errors.Is(err, store.ErrInvalidInput):
+		return "Revisa los datos ingresados."
+	}
+	return "No pudimos guardar este paso. Intenta de nuevo."
+}
+
+func sanitizeLogo(raw []byte) (string, []byte, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return "", nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 2048 || cfg.Height > 2048 {
+		return "", nil, fmt.Errorf("invalid image dimensions")
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return "", nil, err
+	}
+	// Re-encode to PNG: decoding drops metadata and any appended payload.
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return "", nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 512*1024 {
+		return "", nil, fmt.Errorf("logo too large")
+	}
+	return "image/png", out, nil
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
 
 // --- Keys ---
 

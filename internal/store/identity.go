@@ -118,9 +118,11 @@ func tenantByIDInTx(ctx context.Context, tx pgx.Tx, tenantID string) (Tenant, er
 	defer rows.Close()
 	for rows.Next() {
 		var account TenantAccount
-		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &account.Verified, &account.VerifiedAt); err != nil {
+		var brebType string
+		if err := rows.Scan(&account.ID, &account.TenantID, &account.Bank, &account.Last4, &account.Key, &brebType, &account.Verified, &account.VerifiedAt); err != nil {
 			return Tenant{}, err
 		}
+		account.BrebKeyType = domain.BrebKeyType(brebType)
 		tenant.Accounts = append(tenant.Accounts, account)
 	}
 	return tenant, rows.Err()

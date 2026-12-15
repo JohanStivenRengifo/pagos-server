@@ -1,31 +1,245 @@
 {{define "onboardingContent"}}
-<section class="card">
-  <h1>Onboarding status</h1>
+<section class="card" aria-labelledby="onboarding-title">
+  <h1 id="onboarding-title">Onboarding</h1>
+  <p class="muted">Configura tu negocio en 5 pasos. Puedes salir y volver: retomamos donde quedaste.</p>
+
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
-  <p>Código de confirmación de Gmail: {{if .GmailFound}}{{.GmailCode}}{{else}}not found{{end}}</p>
-  <p>Outlook warning: do not use Outlook/Hotmail for inbound confirmations.</p>
-  <h2>Accounts</h2>
-  <table>
-    <thead><tr><th>Bank</th><th>Last4</th><th>Verified</th><th>Actions</th></tr></thead>
-    <tbody>
-    {{range .Accounts}}
-      <tr>
-        <td>{{.Bank}}</td>
-        <td>{{.Last4}}</td>
-        <td>{{.Verified}}</td>
-        <td>
-          <form method="post" action="/onboarding" class="inline">
-            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            <input type="hidden" name="action" value="verify_account">
-            <input type="hidden" name="account_id" value="{{.ID}}">
-            <button type="submit">Start verification</button>
-          </form>
-        </td>
-      </tr>
+
+  <ol class="wizard-steps" aria-label="Progreso del asistente">
+    {{range .OnboardingSteps}}
+    <li class="wizard-step wizard-step--{{.State}}">
+      <span class="wizard-step__num">{{.Number}}</span>
+      <span class="wizard-step__title">{{.Title}}</span>
+    </li>
     {{end}}
-    </tbody>
-  </table>
+  </ol>
+
+  {{if eq .WizardStep 1}}
+  <section class="wizard-panel" aria-labelledby="step1-title">
+    <h2 id="step1-title">Paso 1: Tu negocio</h2>
+    <form method="post" action="/onboarding" enctype="multipart/form-data" novalidate>
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="save_business">
+      <div class="field">
+        <label for="business_name">Nombre del negocio</label>
+        <input id="business_name" name="business_name" type="text" maxlength="120" required value="{{if .Tenant}}{{.Tenant.BusinessName}}{{end}}">
+      </div>
+      <div class="field">
+        <label for="document_type">Tipo de documento</label>
+        <select id="document_type" name="document_type" required>
+          {{$dt := ""}}{{if .Tenant}}{{$dt = printf "%s" .Tenant.DocumentType}}{{end}}
+          <option value="">Selecciona una opción</option>
+          <option value="NIT" {{if eq $dt "NIT"}}selected{{end}}>NIT</option>
+          <option value="CEDULA" {{if eq $dt "CEDULA"}}selected{{end}}>Cédula</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="document_number">Número de documento</label>
+        <input id="document_number" name="document_number" type="text" maxlength="32" required value="{{if .Tenant}}{{.Tenant.DocumentNumber}}{{end}}">
+        <p class="hint">NIT: 6 a 12 dígitos (puede incluir guion). Cédula: 5 a 10 dígitos.</p>
+      </div>
+      <div class="field">
+        <label for="logo">Logo (opcional)</label>
+        <input id="logo" name="logo" type="file" accept="image/png,image/jpeg,image/gif">
+        <p class="hint">PNG, JPEG o GIF. Máximo 512 KB. La imagen se procesa para eliminar metadatos.</p>
+        {{if and .Tenant .Tenant.LogoContentType}}<p class="hint">Ya tienes un logo guardado. Sube otro solo si quieres cambiarlo.</p>{{end}}
+      </div>
+      <button type="submit">Guardar y continuar</button>
+    </form>
+  </section>
+  {{end}}
+
+  {{if eq .WizardStep 2}}
+  <section class="wizard-panel" aria-labelledby="step2-title">
+    <h2 id="step2-title">Paso 2: Tu cuenta Bancolombia</h2>
+    <p>Registra la cuenta donde recibes los pagos. Estado inicial: <strong>sin verificar</strong>.</p>
+    <form method="post" action="/onboarding" novalidate>
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="save_account">
+      <div class="field">
+        <label for="last4">Últimos 4 dígitos de la cuenta</label>
+        <input id="last4" name="last4" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required value="{{if .Accounts}}{{(index .Accounts 0).Last4}}{{end}}">
+      </div>
+      <div class="field">
+        <label for="breb_key_type">Tipo de llave Bre-B</label>
+        {{$kt := ""}}{{if .Accounts}}{{$kt = printf "%s" (index .Accounts 0).BrebKeyType}}{{end}}
+        <select id="breb_key_type" name="breb_key_type" required>
+          <option value="">Selecciona un tipo</option>
+          <option value="CELULAR" {{if eq $kt "CELULAR"}}selected{{end}}>Celular</option>
+          <option value="CEDULA" {{if eq $kt "CEDULA"}}selected{{end}}>Cédula</option>
+          <option value="CORREO" {{if eq $kt "CORREO"}}selected{{end}}>Correo</option>
+          <option value="ALIAS" {{if eq $kt "ALIAS"}}selected{{end}}>Alias (@alias)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="breb_key">Llave Bre-B</label>
+        <input id="breb_key" name="breb_key" type="text" maxlength="64" required value="{{if .Accounts}}{{(index .Accounts 0).Key}}{{end}}">
+        <p class="hint">Celular: 10 dígitos, inicia en 3. Cédula: 5-10 dígitos. Correo: correo válido. Alias: empieza por @.</p>
+      </div>
+      <button type="submit">Guardar y continuar</button>
+    </form>
+  </section>
+  {{end}}
+
+  {{if eq .WizardStep 3}}
+  <section class="wizard-panel" aria-labelledby="step3-title">
+    <h2 id="step3-title">Paso 3: ¿A qué correo te llegan las alertas de Bancolombia?</h2>
+    <form method="post" action="/onboarding" novalidate>
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="save_provider">
+      {{$prov := ""}}{{if .Wizard}}{{$prov = printf "%s" .Wizard.ProviderChoice}}{{end}}
+      <fieldset class="field">
+        <legend>Proveedor de correo</legend>
+        <label class="radio"><input type="radio" name="provider" value="GMAIL" {{if eq $prov "GMAIL"}}checked{{end}} required> Gmail (recomendado)</label>
+        <label class="radio"><input type="radio" name="provider" value="OUTLOOK" {{if eq $prov "OUTLOOK"}}checked{{end}}> Outlook / Hotmail / Live</label>
+        <label class="radio"><input type="radio" name="provider" value="OTHER" {{if eq $prov "OTHER"}}checked{{end}}> Otro</label>
+      </fieldset>
+
+      <div class="notice" role="note">
+        <p><strong>Importante:</strong> Outlook modifica los correos y no podemos verificarlos. Te recomendamos cambiar el correo de alertas de Bancolombia a una cuenta Gmail.</p>
+        <p>Si continúas con Outlook u otro proveedor, lo harás bajo tu responsabilidad y marcaremos la cuenta con riesgo <code>DKIM_BODY_MODIFIED</code>.</p>
+        <label class="checkbox">
+          <input type="checkbox" name="acknowledge_risk" value="1" {{if and .Wizard .Wizard.ProviderRiskAcknowledged}}checked{{end}}>
+          Entiendo el riesgo y quiero continuar con este proveedor.
+        </label>
+      </div>
+      <button type="submit">Guardar y continuar</button>
+    </form>
+  </section>
+  {{end}}
+
+  {{if eq .WizardStep 4}}
+  <section class="wizard-panel" aria-labelledby="step4-title" data-onboarding-sse="1">
+    <h2 id="step4-title">Paso 4: Conectar el reenvío (Gmail)</h2>
+
+    <div class="field">
+      <label for="inbound_address">Tu dirección privada de PagaSolo</label>
+      {{if .InboundAddress}}
+      <div class="copy-row">
+        <input id="inbound_address" type="text" readonly value="{{.InboundAddress}}">
+        <button type="button" class="button-secondary" data-copy-target="inbound_address">Copiar</button>
+      </div>
+      <p class="hint">Esta dirección es solo para el reenvío de alertas de Bancolombia.</p>
+      {{else}}
+      <p class="hint">Tu negocio aún no tiene una dirección de reenvío. Genera una para continuar.</p>
+      <form method="post" action="/onboarding" class="inline">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="generate_inbound_address">
+        <button type="submit">Generar mi dirección de reenvío</button>
+      </form>
+      {{end}}
+    </div>
+
+    {{if and .WizardProvider (ne .WizardProvider "GMAIL")}}
+    <p class="notice" role="note">Elegiste un proveedor distinto de Gmail. Estas instrucciones son para Gmail: en Outlook u otros proveedores el reenvío puede modificar el correo y no podremos verificarlo.</p>
+    {{end}}
+
+    <div class="wizard-substep">
+      <h3>1. Abre Gmail en versión web</h3>
+      <p>El reenvío <strong>solo se configura desde Gmail web</strong>. Si estás en celular, abre Gmail en el navegador y activa “Versión de escritorio”.</p>
+      <img class="wizard-shot" src="/static/onboarding/gmail-settings.svg" alt="Ilustración: abrir Gmail en versión web y entrar a Configuración" width="720" height="360" loading="lazy">
+    </div>
+
+    <div class="wizard-substep">
+      <h3>2. Agrega la dirección de reenvío</h3>
+      <p>En Configuración → Reenvío y correo POP/IMAP, agrega tu dirección privada. Gmail enviará un correo de confirmación.</p>
+      <img class="wizard-shot" src="/static/onboarding/gmail-forwarding.svg" alt="Ilustración: agregar dirección de reenvío en Gmail" width="720" height="360" loading="lazy">
+    </div>
+
+    <div class="wizard-substep" aria-live="polite">
+      <h3>Código de confirmación de Gmail</h3>
+      <p>Cuando llegue el correo de confirmación, lo validamos con DKIM de Google y te mostramos el código aquí en vivo.</p>
+      <p class="code-display" id="gmail-confirmation-code">{{if .GmailFound}}<strong>{{.GmailCode}}</strong>{{else}}<span class="muted">Aún no llega el código…</span>{{end}}</p>
+      <p><strong>Pega este código en Gmail</strong> para confirmar el reenvío.</p>
+      <p class="hint">Si el correo no tiene DKIM válido de Google, lo descartamos y lo registramos en auditoría.</p>
+    </div>
+
+    <div class="wizard-substep">
+      <h3>3. Crea el filtro de Bancolombia</h3>
+      <p>Crea un filtro para reenviar solo las alertas de Bancolombia.</p>
+      <img class="wizard-shot" src="/static/onboarding/gmail-filter.svg" alt="Ilustración: crear filtro from:notificacionesbancolombia.com" width="720" height="360" loading="lazy">
+      <div class="field">
+        <label for="gmail_filter">Texto del filtro (listo para copiar)</label>
+        <div class="copy-row">
+          <input id="gmail_filter" type="text" readonly value="from:(notificacionesbancolombia.com)">
+          <button type="button" class="button-secondary" data-copy-target="gmail_filter">Copiar</button>
+        </div>
+      </div>
+      <p class="hint">Acción del filtro: “Reenviar a {{.InboundAddress}}”.</p>
+    </div>
+
+    <form method="post" action="/onboarding">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="action" value="advance_gmail">
+      <button type="submit">Ya configuré el reenvío y el filtro</button>
+    </form>
+  </section>
+  {{end}}
+
+  {{if eq .WizardStep 5}}
+  <section class="wizard-panel" aria-labelledby="step5-title" data-onboarding-sse="1">
+    <h2 id="step5-title">Paso 5: Prueba de verificación</h2>
+    {{if .VerificationChallenge}}
+      <p>Transfiérete exactamente <strong>{{formatCOP .VerificationChallenge.AmountCents}}</strong> a tu llave registrada desde cualquier cuenta.</p>
+      <p class="hint">Usa el monto exacto. Esta prueba vence a las {{formatBogota .VerificationChallenge.ExpiresAt}}.</p>
+    {{else}}
+      <p>Genera un monto de prueba único entre $1.001 y $1.099 y transfiérete ese valor exacto a tu llave registrada.</p>
+    {{end}}
+
+    {{$verified := false}}
+    {{range .Accounts}}{{if .Verified}}{{$verified = true}}{{end}}{{end}}
+
+    {{if $verified}}
+      <p class="success" role="status">Tu cuenta quedó verificada.</p>
+      <p class="confetti" aria-hidden="true">🎉</p>
+      <form method="post" action="/onboarding">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="complete_onboarding">
+        <button type="submit">Crear mi primer cobro</button>
+      </form>
+    {{else}}
+      <div id="verification-status" aria-live="polite">
+        <p class="notice">Estamos esperando la transferencia de prueba en vivo.</p>
+      </div>
+
+      {{if not .VerificationChallenge}}
+      <form method="post" action="/onboarding" class="inline">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="start_verification">
+        <button type="submit">Generar monto de prueba</button>
+      </form>
+      {{end}}
+
+      <details class="diagnosis" {{if and .Wizard .Wizard.TestVerificationStartedAt}}open{{end}}>
+        <summary>Revisar configuración</summary>
+        <div id="onboarding-diagnosis">
+          {{if .WizardDiagnosis}}<p>{{.WizardDiagnosis.Message}}</p>{{end}}
+          <ul>
+            <li>¿Llegó algún correo a tu dirección? {{if .WizardDiagnosis}}{{if .WizardDiagnosis.AnyMailArrived}}Sí{{else}}No{{end}}{{else}}Sin datos{{end}}</li>
+            <li>¿Falló DKIM? {{if .WizardDiagnosis}}{{if .WizardDiagnosis.DKIMFailed}}Sí{{else}}No{{end}}{{else}}Sin datos{{end}}</li>
+            <li>¿No coincidió la cuenta? {{if .WizardDiagnosis}}{{if .WizardDiagnosis.AccountMismatch}}Sí{{else}}No{{end}}{{else}}Sin datos{{end}}</li>
+          </ul>
+        </div>
+      </details>
+    {{end}}
+  </section>
+  {{end}}
+
+  {{if .Wizard}}{{if .Wizard.Completed}}
+  <section class="wizard-panel">
+    <h2>Onboarding completado</h2>
+    <p class="success" role="status">Tu negocio está listo para recibir pagos.</p>
+    <p><a href="/intents">Crear mi primer cobro</a></p>
+  </section>
+  {{end}}{{end}}
 </section>
+<script src="/static/onboarding.js" defer></script>
 {{end}}

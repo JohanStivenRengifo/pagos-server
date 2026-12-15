@@ -25,13 +25,14 @@ func (s TenantStatus) Valid() bool {
 }
 
 type TenantAccount struct {
-	ID         string
-	TenantID   string
-	Bank       string
-	Last4      string
-	Key        string
-	Verified   bool
-	VerifiedAt *time.Time
+	ID          string
+	TenantID    string
+	Bank        string
+	Last4       string
+	Key         string
+	BrebKeyType BrebKeyType
+	Verified    bool
+	VerifiedAt  *time.Time
 }
 
 type Tenant struct {
@@ -39,6 +40,14 @@ type Tenant struct {
 	Status               TenantStatus
 	RegisteredEmail      string
 	AccountSuffix        string
+	BusinessName         string
+	DocumentType         DocumentType
+	DocumentNumber       string
+	LogoContentType      string
+	LogoData             []byte
+	OnboardingCompletedAt *time.Time
+	InboundRisk          string
+	InboundAddress       string
 	Plan                 string
 	APIRateLimit         int
 	APIRateWindowSeconds int64

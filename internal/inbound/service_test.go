@@ -23,6 +23,7 @@ type fakeRepository struct {
 	tenant      store.Tenant
 	ingested    []store.BankMessage
 	reviews     []store.ReviewMessage
+	audit       []domain.AuditEntry
 	gmailCode   string
 	gmailTenant string
 	ingestErr   error
@@ -51,6 +52,11 @@ func (f *fakeRepository) SaveGmailConfirmation(_ context.Context, tenantID, code
 	}
 	f.gmailTenant = tenantID
 	f.gmailCode = code
+	return nil
+}
+
+func (f *fakeRepository) AppendAudit(_ context.Context, entry domain.AuditEntry) error {
+	f.audit = append(f.audit, entry)
 	return nil
 }
 
@@ -154,7 +160,7 @@ func TestServiceLeavesDateWindowMatchingToStore(t *testing.T) {
 }
 
 func TestServiceCapturesAuthenticatedGmailConfirmation(t *testing.T) {
-	fixture := testutil.SignDKIM(t, "gmail.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
+	fixture := testutil.SignDKIM(t, "google.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "Your confirmation code is 12345678.",
 		[]string{"from", "to", "date", "message-id"})
@@ -170,7 +176,7 @@ func TestServiceCapturesAuthenticatedGmailConfirmation(t *testing.T) {
 }
 
 func TestServiceRecordsGmailConfirmationSuspendedDuringSave(t *testing.T) {
-	fixture := testutil.SignDKIM(t, "gmail.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
+	fixture := testutil.SignDKIM(t, "google.com", "forwarding-noreply@google.com", "t_secret@in.example.com",
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-suspended-save@google.com>",
 		"Gmail Forwarding Confirmation", "Your confirmation code is 12345678.",
 		[]string{"from", "to", "date", "message-id"})
@@ -215,7 +221,7 @@ func TestServiceRetriesAfterTemporaryDKIMFailure(t *testing.T) {
 }
 
 func TestServiceReviewsForgedGmailConfirmation(t *testing.T) {
-	fixture := testutil.SignDKIM(t, "gmail.com", "attacker@gmail.com", "t_secret@in.example.com",
+	fixture := testutil.SignDKIM(t, "google.com", "attacker@gmail.com", "t_secret@in.example.com",
 		"Sun, 29 Nov 2026 10:00:00 -0500", "<gmail-123@google.com>",
 		"Gmail Forwarding Confirmation", "12345678",
 		[]string{"from", "to", "date", "message-id"})

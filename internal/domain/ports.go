@@ -14,11 +14,21 @@ type TenantRepository interface {
 	UpsertTenantAccount(ctx context.Context, tenantID, bank, last4, key string) error
 }
 
+type OnboardingWizardRepository interface {
+	GetOnboardingWizard(ctx context.Context, tenantID string) (OnboardingWizard, bool, error)
+	UpsertOnboardingWizard(ctx context.Context, wizard OnboardingWizard) (OnboardingWizard, error)
+	SaveOnboardingBusiness(ctx context.Context, tenantID string, name string, documentType DocumentType, documentNumber string, logoContentType string, logoData []byte) (Tenant, error)
+	SaveOnboardingAccount(ctx context.Context, tenantID, bank, last4, key string, keyType BrebKeyType) (TenantAccount, error)
+	SaveOnboardingProvider(ctx context.Context, tenantID string, provider ProviderChoice, acknowledgeRisk bool) (Tenant, error)
+	CompleteOnboarding(ctx context.Context, tenantID string) (OnboardingWizard, error)
+}
+
 type OnboardingRepository interface {
 	ListTenantAccounts(ctx context.Context, tenantID string) ([]TenantAccount, error)
 	UpdateTenantLifecycle(ctx context.Context, tenantID string, input TenantLifecycleUpdate) (Tenant, error)
 	RotateInboundAddress(ctx context.Context, tenantID string, overlapSeconds int64) (string, error)
 	CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (VerificationChallenge, error)
+	OnboardingWizardRepository
 }
 
 type PaymentRepository interface {

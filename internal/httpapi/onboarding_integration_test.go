@@ -65,7 +65,7 @@ func TestHTTPPhaseOneLifecycleWithRealStoreAndSignedA1(t *testing.T) {
 	}
 	accountID := accounts[0].ID
 
-	gmail := testutil.SignDKIM(t, "gmail.com", "forwarding-noreply@google.com", tenant.InboundAddress,
+	gmail := testutil.SignDKIM(t, "google.com", "forwarding-noreply@google.com", tenant.InboundAddress,
 		time.Now().UTC().Format(http.TimeFormat), "<onboarding-gmail@google.com>", "Gmail Forwarding Confirmation",
 		"Your confirmation code is 12345678.", []string{"from", "to", "date", "message-id"})
 	if err := inbound.NewService(repo, gmail.LookupTXT).Ingest(ctx, tenant.ID, gmail.Raw); err != nil {

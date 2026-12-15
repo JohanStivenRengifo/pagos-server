@@ -30,6 +30,7 @@ type Repository interface {
 	IngestBankMessage(ctx context.Context, input store.BankMessage) (store.IngestResult, error)
 	RecordReview(ctx context.Context, input store.ReviewMessage) error
 	SaveGmailConfirmation(ctx context.Context, tenantID, code string, receivedAt time.Time) error
+	AppendAudit(ctx context.Context, entry domain.AuditEntry) error
 }
 
 type Service struct {
@@ -111,6 +112,15 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 					return err
 				}
 			}
+		}
+		if looksLikeGmailConfirmation(raw) {
+			s.observe(observed, observability.OutcomeRejected, tenant.ID)
+			_ = s.repo.AppendAudit(ctx, domain.AuditEntry{
+				TenantID: tenant.ID, ActorType: "system", Action: "onboarding.gmail_confirmation.rejected",
+				TargetType: "gmail_confirmation", TargetID: tenant.ID,
+				Diff: map[string]any{"reason": "invalid_dkim_or_sender", "error": gmailErr.Error()},
+			})
+			return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "REJECTED_AUTH", "gmail forwarding confirmation without valid DKIM from Google"))
 		}
 		s.observe(observed, observability.OutcomeRejected, tenant.ID)
 		return s.repo.RecordReview(ctx, untrustedReview(tenant.ID, raw, "REJECTED_AUTH", "message is not authenticated by an allowed From/DKIM domain pair"))
@@ -273,4 +283,14 @@ func singleGmailCode(body string) (string, bool) {
 		return "", false
 	}
 	return matches[0], true
+}
+
+func looksLikeGmailConfirmation(raw []byte) bool {
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	from := strings.ToLower(msg.Header.Get("From"))
+	subject := strings.ToLower(msg.Header.Get("Subject"))
+	return strings.Contains(from, "forwarding-noreply@google.com") || strings.Contains(subject, "gmail forwarding confirmation")
 }

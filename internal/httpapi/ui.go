@@ -1,4 +1,4 @@
-﻿package httpapi
+package httpapi
 
 import (
 	"crypto/sha256"
@@ -41,6 +41,29 @@ type pageData struct {
 	Memberships        []domain.PersonMembership
 	ActiveTenantID     string
 	IsNewUser          bool
+
+	Wizard                *domain.OnboardingWizard
+	Tenant                *domain.Tenant
+	WizardStep            int
+	OnboardingSteps       []onboardingStepView
+	InboundAddress        string
+	WizardProvider        string
+	WizardDiagnosis       *onboardingDiagnosis
+	VerificationChallenge *domain.VerificationChallenge
+}
+
+type onboardingStepView struct {
+	Number int
+	Title  string
+	State  string // done, current, pending
+}
+
+type onboardingDiagnosis struct {
+	AnyMailArrived  bool
+	DKIMFailed      bool
+	AccountMismatch bool
+	TimedOut        bool
+	Message         string
 }
 
 func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {

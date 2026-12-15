@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Ilustración: agregar dirección de reenvío en Gmail">
+  <rect width="720" height="360" fill="#f8fafc"/>
+  <rect x="24" y="24" width="672" height="312" rx="16" fill="#ffffff" stroke="#dbe4ee"/>
+  <text x="48" y="64" font-family="Arial, sans-serif" font-size="20" fill="#0f172a">2. Reenvío y correo POP/IMAP</text>
+  <text x="48" y="96" font-family="Arial, sans-serif" font-size="16" fill="#475569">Haz clic en «Añadir una dirección de reenvío» y pega la dirección de tu negocio.</text>
+  <rect x="48" y="128" width="520" height="44" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="64" y="156" font-family="Arial, sans-serif" font-size="16" fill="#334155">t_xxxxx@in.pagos...</text>
+  <rect x="48" y="196" width="260" height="44" rx="10" fill="#1d4ed8"/>
+  <text x="72" y="224" font-family="Arial, sans-serif" font-size="16" fill="#ffffff">Añadir dirección de reenvío</text>
+  <text x="48" y="272" font-family="Arial, sans-serif" font-size="15" fill="#92400e">Gmail enviará un correo de confirmación. PagaSolo te mostrará el código aquí.</text>
+</svg>

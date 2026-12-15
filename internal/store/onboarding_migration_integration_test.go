@@ -79,19 +79,33 @@ func TestOnboardingFixMigrationTrustsLegacyAccountsUnderRestrictedOwnerRole(t *t
 	applyOnboardingMigration(t, pool, "007_tenant_onboarding.sql")
 
 	repo := &Store{pool: pool, rawMailCipher: testStoreCipher(t), publicTokenKey: testPublicTokenKey(t)}
-	legacyAccounts, err := repo.ListTenantAccounts(ctx, legacyTenantID)
-	if err != nil || len(legacyAccounts) != 1 {
-		t.Fatalf("legacy accounts after migration 007 = %+v, %v", legacyAccounts, err)
+	// ListTenantAccounts selects columns added by later migrations, so read the
+	// legacy row directly under a transaction-local tenant context.
+	checkTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if legacyAccounts[0].Verified {
+	defer checkTx.Rollback(ctx)
+	if _, err := checkTx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, legacyTenantID); err != nil {
+		t.Fatal(err)
+	}
+	var legacyVerified bool
+	var legacyCount int
+	if err := checkTx.QueryRow(ctx, `SELECT count(*), coalesce(bool_or(verified), false) FROM tenant_accounts WHERE tenant_id=$1`, legacyTenantID).Scan(&legacyCount, &legacyVerified); err != nil || legacyCount != 1 {
+		t.Fatalf("legacy accounts after migration 007 = count:%d verified:%v, %v", legacyCount, legacyVerified, err)
+	}
+	if legacyVerified {
 		t.Fatal("migration 007 unexpectedly trusted the account under forced RLS; test no longer reproduces the finding")
+	}
+	if err := checkTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	postTenantID := createMigrationAccount(t, pool, "restricted-post@example.com", "9876", time.Now().UTC())
 
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate() under restricted owner role: %v", err)
 	}
-	legacyAccounts, err = repo.ListTenantAccounts(ctx, legacyTenantID)
+	legacyAccounts, err := repo.ListTenantAccounts(ctx, legacyTenantID)
 	if err != nil || len(legacyAccounts) != 1 || !legacyAccounts[0].Verified || legacyAccounts[0].VerifiedAt == nil {
 		t.Fatalf("legacy account after migration 008 = %+v, %v", legacyAccounts, err)
 	}

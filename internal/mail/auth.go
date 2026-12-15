@@ -85,7 +85,7 @@ func AuthenticateGmailConfirmation(raw []byte, lookup LookupTXT) (*mail.Message,
 }
 
 func AuthenticateGmailConfirmationContext(ctx context.Context, raw []byte, lookup LookupTXT) (*mail.Message, error) {
-	policies := []domain.MailSenderPolicy{{FromDomain: "google.com", DKIMDomain: "gmail.com"}}
+	policies := []domain.MailSenderPolicy{{FromDomain: "google.com", DKIMDomain: "google.com"}}
 	authenticated, err := authenticateOne(ctx, raw, lookup, policies, "forwarding-noreply@google.com")
 	if err != nil {
 		return nil, err

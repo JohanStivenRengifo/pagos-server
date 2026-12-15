@@ -41,7 +41,7 @@ func TestUIDashboardScreensRenderForAuthenticatedUser(t *testing.T) {
 		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Cobros`, `<label for="base_amount_cents">`, `name="csrf_token"`}},
 		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Revisión`, `<label for="intent_id">`, `name="csrf_token"`}},
 		{path: "/verifier", markers: []string{`class="skip-link"`, `id="main"`, `Verificador de comprobantes`, `<label for="payment_intent_id">`, `name="csrf_token"`}},
-		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Código de confirmación de Gmail`, `name="csrf_token"`}},
+		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Paso 1: Tu negocio`, `name="csrf_token"`}},
 		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `Llaves API`, `<label for="name">`, `name="csrf_token"`}},
 		{path: "/webhooks", markers: []string{`class="skip-link"`, `id="main"`, `Webhooks`, `<label for="url">`, `name="csrf_token"`}},
 		{path: "/audit", markers: []string{`class="skip-link"`, `id="main"`, `Registro de auditoría`}},

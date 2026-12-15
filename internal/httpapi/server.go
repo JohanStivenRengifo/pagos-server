@@ -14,6 +14,7 @@ import (
 type APIStore interface {
 	Ping(ctx context.Context) error
 	TenantByAPIKey(ctx context.Context, key string) (domain.Tenant, bool, error)
+	TenantByID(ctx context.Context, id string) (domain.Tenant, bool, error)
 	ResolveAPIKey(ctx context.Context, key string) (domain.APIKeyResolution, bool, error)
 	ConsumeAPIRateLimit(ctx context.Context, tenantID string, limit int, window time.Duration, now time.Time) (domain.APIRateLimitDecision, error)
 	CreateTenant(ctx context.Context, input domain.NewTenant) (domain.CreatedTenant, error)
@@ -22,7 +23,15 @@ type APIStore interface {
 	ListTenantAccounts(ctx context.Context, tenantID string) ([]domain.TenantAccount, error)
 	UpdateTenantLifecycle(ctx context.Context, tenantID string, input domain.TenantLifecycleUpdate) (domain.Tenant, error)
 	RotateInboundAddress(ctx context.Context, tenantID string, overlapSeconds int64) (string, error)
+	CurrentInboundAddress(ctx context.Context, tenantID string) (string, bool, error)
 	CreateAccountVerificationChallenge(ctx context.Context, tenantID, accountID string, minAmountCents, maxAmountCents int64) (domain.VerificationChallenge, error)
+	LatestActiveVerificationChallenge(ctx context.Context, tenantID, accountID string) (domain.VerificationChallenge, bool, error)
+	GetOnboardingWizard(ctx context.Context, tenantID string) (domain.OnboardingWizard, bool, error)
+	UpsertOnboardingWizard(ctx context.Context, wizard domain.OnboardingWizard) (domain.OnboardingWizard, error)
+	SaveOnboardingBusiness(ctx context.Context, tenantID string, name string, documentType domain.DocumentType, documentNumber string, logoContentType string, logoData []byte) (domain.Tenant, error)
+	SaveOnboardingAccount(ctx context.Context, tenantID, bank, last4, key string, keyType domain.BrebKeyType) (domain.TenantAccount, error)
+	SaveOnboardingProvider(ctx context.Context, tenantID string, provider domain.ProviderChoice, acknowledgeRisk bool) (domain.Tenant, error)
+	CompleteOnboarding(ctx context.Context, tenantID string) (domain.OnboardingWizard, error)
 	CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (domain.PaymentIntent, error)
 	GetPaymentIntent(ctx context.Context, tenantID, id string) (domain.PaymentIntent, bool, error)
 	GetPublicPayment(ctx context.Context, token string) (domain.PublicPayment, bool, error)
@@ -184,6 +193,9 @@ func (s *Server) routes() http.Handler {
 	for _, p := range []string{"/onboarding", "/setup", "/dashboard/onboarding", "/ui/onboarding"} {
 		mux.HandleFunc("GET "+p, s.onboardingPage)
 		mux.HandleFunc("POST "+p, s.onboardingAction)
+	}
+	for _, p := range []string{"/onboarding/events", "/onboarding/stream", "/onboarding/sse"} {
+		mux.HandleFunc("GET "+p, s.onboardingEvents)
 	}
 	for _, p := range []string{"/keys", "/api-keys", "/apikeys", "/dashboard/keys", "/ui/keys"} {
 		mux.HandleFunc("GET "+p, s.keysPage)

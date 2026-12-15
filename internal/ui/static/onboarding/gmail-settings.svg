@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Ilustración: abrir Gmail en versión web y entrar a Configuración">
+  <rect width="720" height="360" fill="#f8fafc"/>
+  <rect x="24" y="24" width="672" height="56" rx="12" fill="#ffffff" stroke="#dbe4ee"/>
+  <text x="48" y="58" font-family="Arial, sans-serif" font-size="22" fill="#1f2937">Gmail (versión web)</text>
+  <circle cx="640" cy="52" r="16" fill="#e5eef7"/>
+  <path d="M640 44l8 8-8 8-8-8z" fill="#334155"/>
+  <rect x="24" y="100" width="672" height="236" rx="16" fill="#ffffff" stroke="#dbe4ee"/>
+  <text x="48" y="140" font-family="Arial, sans-serif" font-size="20" fill="#0f172a">1. Abre Gmail en la versión web</text>
+  <text x="48" y="172" font-family="Arial, sans-serif" font-size="16" fill="#475569">En celular: abre Chrome, entra a mail.google.com y activa «Versión de escritorio».</text>
+  <rect x="48" y="198" width="300" height="44" rx="10" fill="#e8f1ff" stroke="#bcd3ff"/>
+  <text x="70" y="226" font-family="Arial, sans-serif" font-size="16" fill="#1d4ed8">Configuración &gt; Ver todos los ajustes</text>
+</svg>
