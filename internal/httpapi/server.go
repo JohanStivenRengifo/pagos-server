@@ -40,7 +40,7 @@ type APIStore interface {
 	RevokePublicPaymentLink(ctx context.Context, tenantID, intentID string) (string, error)
 	ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]domain.PaymentIntent, error)
 	ListPaymentIntentsByState(ctx context.Context, tenantID string, state domain.IntentState, limit, offset int) ([]domain.PaymentIntent, error)
-	LatestRiskRulesForIntent(ctx context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error)
+	ReviewRiskRulesForIntent(ctx context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error)
 	PaymentIntentConcept(ctx context.Context, tenantID, intentID string) (string, error)
 	GetInboundMessage(ctx context.Context, tenantID, id string) (domain.InboundMessage, bool, error)
 	ListInboundMessages(ctx context.Context, tenantID, status string, limit, offset int) ([]domain.InboundMessage, error)

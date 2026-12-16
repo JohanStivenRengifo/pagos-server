@@ -25,7 +25,9 @@ func TestVerifierMapsResultsToSpanish(t *testing.T) {
 		{name: "not found", result: domain.VerificationResult{Status: domain.VerificationNotFound}, want: []string{"NO EXISTE", "No entregues el producto"}},
 		{name: "already used", result: domain.VerificationResult{Status: domain.VerificationAlreadyUsed}, want: []string{"YA USADO", "No entregues el producto"}},
 		{name: "mismatch", result: domain.VerificationResult{Status: domain.VerificationMismatch, MismatchFields: []domain.VerificationMismatchField{domain.VerificationMismatchAmount, domain.VerificationMismatchPayerName}}, want: []string{"NO COINCIDE: monto, nombre", "No entregues el producto"}},
-		{name: "risk review", result: domain.VerificationResult{Status: domain.VerificationVerified, ReviewRequired: true}, want: []string{"VERIFICADO", "Requiere revisión de un administrador"}},
+		{name: "risk review", result: domain.VerificationResult{Status: domain.VerificationVerified, ReviewRequired: true}, want: []string{"VERIFICADO", "No entregues el producto hasta que un administrador revise.", "result-warn"}},
+		{name: "risk object review", result: domain.VerificationResult{Status: domain.VerificationVerified, Risk: &domain.RiskAssessment{ReviewRequired: true}}, want: []string{"VERIFICADO", "No entregues el producto hasta que un administrador revise.", "result-warn"}},
+		{name: "receipt reused", result: domain.VerificationResult{Status: domain.VerificationVerified, ReviewRequired: true, Reason: domain.VerificationReasonReceiptReused}, want: []string{"VERIFICADO", "No entregues el producto hasta que un administrador revise."}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

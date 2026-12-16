@@ -24,6 +24,15 @@ func TestUIRealStoreIntentDetailsShareAndPublicPageLeak(t *testing.T) {
 	if _, err := repo.SaveOnboardingBusiness(ctx, tenantID, "Tienda Doña Ana", domain.DocumentTypeNIT, "900123456", "", nil); err != nil {
 		t.Fatalf("save business branding: %v", err)
 	}
+	tenantB, _ := createTenantAndOwner(t, repo, handler, admin, "daily-owner-b@example.com")
+	if _, err := repo.SaveOnboardingBusiness(ctx, tenantB, "Tienda B", domain.DocumentTypeNIT, "900654321", "", nil); err != nil {
+		t.Fatalf("save tenant B branding: %v", err)
+	}
+	if _, err := repo.CreatePaymentIntentDetailed(ctx, domain.NewPaymentIntent{
+		TenantID: tenantB, IdempotencyKey: "b-intent", BaseAmountCents: 70000, TTL: time.Hour, Concept: "Cobro de B",
+	}); err != nil {
+		t.Fatalf("create tenant B intent: %v", err)
+	}
 	cookie, csrf := seedUISession(t, repo, tenantID, "daily-cashier@example.com", domain.RoleCashier)
 
 	form := "csrf_token=" + csrf + "&_csrf=" + csrf +
@@ -76,7 +85,7 @@ func TestUIRealStoreIntentDetailsShareAndPublicPageLeak(t *testing.T) {
 			t.Fatalf("public page missing %q:\n%s", want, public)
 		}
 	}
-	for _, leak := range []string{tenantID, "Ana Secreta", "3001234567", "customer_name", "payer_name"} {
+	for _, leak := range []string{tenantID, tenantB, "Ana Secreta", "3001234567", "Tienda B", "Cobro de B", "customer_name", "payer_name"} {
 		if strings.Contains(public, leak) {
 			t.Fatalf("public page leaked %q:\n%s", leak, public)
 		}
@@ -132,7 +141,7 @@ func TestUIIntentsSSEReflectsReconciliationWithRealStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inbound domain.InboundMessage
+	inbound := domain.InboundMessage{}
 	for _, message := range all {
 		if message.MessageID == "<unmatched-sse@example.com>" {
 			inbound = message
@@ -143,6 +152,12 @@ func TestUIIntentsSSEReflectsReconciliationWithRealStore(t *testing.T) {
 	}
 	if inbound.Status != "UNMATCHED" && inbound.Status != "REVIEW" {
 		t.Fatalf("transfer status = %q, want UNMATCHED or REVIEW", inbound.Status)
+	}
+
+	tenantB, _ := createTenantAndOwner(t, repo, handler, admin, "sse-real-owner-b@example.com")
+	intentB, err := repo.CreatePaymentIntent(ctx, tenantB, "sse-real-b-intent", 100000, time.Hour)
+	if err != nil {
+		t.Fatalf("create tenant B intent: %v", err)
 	}
 
 	cookie, _ := seedUISession(t, repo, tenantID, "sse-reader@example.com", domain.RoleOwner)
@@ -200,11 +215,54 @@ func TestUIIntentsSSEReflectsReconciliationWithRealStore(t *testing.T) {
 	if !strings.Contains(first, `"Status":"PENDING"`) {
 		t.Fatalf("first event = %s", first)
 	}
+	if strings.Contains(first, intentB.ID) {
+		t.Fatalf("tenant A SSE leaked tenant B intent %s: %s", intentB.ID, first)
+	}
 	if _, err := repo.ReconcilePaymentIntent(ctx, tenantID, intent.ID, inbound.ID, "prueba de conciliación"); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	paid := waitFor(`"Status":"PAID"`)
 	if !strings.Contains(paid, intent.ID) {
 		t.Fatalf("paid event = %s", paid)
+	}
+}
+
+func TestUIReviewPageShowsRiskRulesForReviewIntentWithRealStore(t *testing.T) {
+	repo, handler, _, admin := setupAuthTest(t)
+	ctx := context.Background()
+	tenantID, _ := createTenantAndOwner(t, repo, handler, admin, "risk-review-ui@example.com")
+	intent, err := repo.CreatePaymentIntent(ctx, tenantID, "risk-review-ui-intent", 100000, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6}
+	// Repeated wrong-amount checks reach both AMOUNT_MISMATCH and the velocity
+	// threshold, which is a real risk-driven review (nothing is seeded by hand).
+	for i := 0; i < 10; i++ {
+		if _, err := repo.CreateVerification(ctx, tenantID, domain.VerificationRequest{
+			PaymentIntentID: intent.ID, AmountCents: intent.ExpectedAmountCents + 1,
+			PayerName: "Ana Perez", TransferAt: time.Now().UTC(),
+		}, policy); err != nil {
+			t.Fatalf("verification %d: %v", i, err)
+		}
+	}
+	reviewed, ok, err := repo.GetPaymentIntent(ctx, tenantID, intent.ID)
+	if err != nil || !ok || !reviewed.ReviewRequired {
+		t.Fatalf("intent after risk flow = %+v, %v, %v; want review_required", reviewed, ok, err)
+	}
+
+	cookie, _ := seedUISession(t, repo, tenantID, "risk-review-reader@example.com", domain.RoleOwner)
+	req := httptest.NewRequest(http.MethodGet, "/review", nil)
+	req.Header.Set("Cookie", cookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("review status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{intent.ID, "AMOUNT_MISMATCH", "ANOMALOUS_VELOCITY", "Las reglas de riesgo piden revisi"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("review page missing %q:\n%s", want, body)
+		}
 	}
 }

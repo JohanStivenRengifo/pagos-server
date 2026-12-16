@@ -190,16 +190,17 @@ func persistRiskAssessment(ctx context.Context, tx pgx.Tx, tenantID, verificatio
 	return nil
 }
 
-// LatestRiskRulesForIntent returns the rules that fired in the most recent risk
-// assessment for a cobro, so the review inbox can explain why it needs a human.
-func (s *Store) LatestRiskRulesForIntent(ctx context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error) {
+// ReviewRiskRulesForIntent returns the rules from the assessment that caused a
+// cobro to need review (a review-required assessment wins over a later,
+// non-review one), so the inbox explains the actual cause.
+func (s *Store) ReviewRiskRulesForIntent(ctx context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error) {
 	var rules []domain.TriggeredRiskRule
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var raw []byte
 		err := tx.QueryRow(ctx, `
 			SELECT triggered_rules FROM risk_assessments
 			WHERE tenant_id=$1 AND payment_intent_id=$2
-			ORDER BY created_at DESC LIMIT 1`, tenantID, intentID).Scan(&raw)
+			ORDER BY review_required DESC, created_at DESC LIMIT 1`, tenantID, intentID).Scan(&raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

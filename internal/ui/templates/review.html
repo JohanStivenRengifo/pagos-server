@@ -5,6 +5,26 @@
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
 
+  <section aria-labelledby="review-intents-title">
+    <h2 id="review-intents-title">Cobros en revisión</h2>
+    {{range .ReviewIntents}}
+    <article class="transfer-card" aria-labelledby="review-intent-{{.ID}}">
+      <h3 id="review-intent-{{.ID}}">{{.AmountLabel}} · {{.ReasonLabel}}</h3>
+      <p class="muted">ID: <code>{{.ID}}</code></p>
+      {{if .Rules}}
+      <p>Reglas de riesgo que se dispararon:</p>
+      <ul class="review-rules">
+        {{range .Rules}}<li><strong>{{.RuleID}}</strong> ({{.Weight}}): {{.Explanation}}</li>{{end}}
+      </ul>
+      {{end}}
+      <p><a href="/verifier?intent_id={{.ID}}">Verificar este cobro</a></p>
+    </article>
+    {{else}}
+    <p class="muted">No hay cobros en revisión.</p>
+    {{end}}
+  </section>
+
+  <h2>Transferencias por conciliar</h2>
   {{range .ReviewItems}}
   <article class="transfer-card" aria-labelledby="transfer-{{.ID}}">
     <h2 id="transfer-{{.ID}}">

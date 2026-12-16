@@ -311,7 +311,7 @@ func (f *fakeStore) ListPaymentIntentsByState(_ context.Context, tenantID string
 	return result, nil
 }
 
-func (f *fakeStore) LatestRiskRulesForIntent(_ context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error) {
+func (f *fakeStore) ReviewRiskRulesForIntent(_ context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error) {
 	return f.riskRulesByIntent[intentID], nil
 }
 

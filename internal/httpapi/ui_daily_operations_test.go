@@ -58,6 +58,8 @@ func TestNewIntentResultShowsExactAmountExplanationWhatsAppAndCopy(t *testing.T)
 		`data-copy="share-text"`,
 		`data-copy="share-link"`,
 		"No envíes pantallazo, el pago se confirma solo.",
+		"intent-new",
+		`href="/verifier?intent_id=intent-new"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("result missing %q:\n%s", want, body)
@@ -155,5 +157,38 @@ func TestIntentsSSEFilterAndReflectsStateChange(t *testing.T) {
 	}
 	if fake.lastIntentState != domain.IntentStatePaid {
 		t.Fatalf("SSE filter = %q, want pagado", fake.lastIntentState)
+	}
+}
+
+func TestIntentsListShowsIntentIDAndVerifierLink(t *testing.T) {
+	fake := newFakeStore()
+	handler := New(fake, "admin-token-1234567890123456789012")
+	cookie, _ := uiLogin(t, fake, "key-cashier")
+
+	const intentID = "33333333-3333-4333-8333-333333333333"
+	req := httptest.NewRequest(http.MethodGet, "/intents", nil)
+	req.Header.Set("Cookie", cookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, intentID) {
+		t.Fatalf("list does not show the intent id:\n%s", body)
+	}
+	if !strings.Contains(body, `href="/verifier?intent_id=`+intentID+`"`) {
+		t.Fatalf("list has no per-cobro verifier link:\n%s", body)
+	}
+
+	vreq := httptest.NewRequest(http.MethodGet, "/verifier?intent_id="+intentID, nil)
+	vreq.Header.Set("Cookie", cookie)
+	vrec := httptest.NewRecorder()
+	handler.ServeHTTP(vrec, vreq)
+	if vrec.Code != http.StatusOK {
+		t.Fatalf("verifier status=%d", vrec.Code)
+	}
+	if !strings.Contains(vrec.Body.String(), `value="`+intentID+`"`) {
+		t.Fatalf("verifier did not prefill the intent id:\n%s", vrec.Body.String())
 	}
 }

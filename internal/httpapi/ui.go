@@ -71,6 +71,8 @@ type pageData struct {
 	Concept           string
 	StatusLabel       string
 	NoIndex           bool
+	VerifierIntentID  string
+	ReviewIntents     []reviewIntentView
 }
 
 type onboardingStepView struct {

@@ -9,7 +9,7 @@ import (
 	"pagos/internal/domain"
 )
 
-func TestLatestRiskRulesForIntent(t *testing.T) {
+func TestReviewRiskRulesForIntent(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	tenant, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "rules@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
@@ -26,9 +26,9 @@ func TestLatestRiskRulesForIntent(t *testing.T) {
 	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6}); err != nil {
 		t.Fatalf("CreateVerification() error = %v", err)
 	}
-	rules, err := store.LatestRiskRulesForIntent(ctx, tenant.ID, intent.ID)
+	rules, err := store.ReviewRiskRulesForIntent(ctx, tenant.ID, intent.ID)
 	if err != nil {
-		t.Fatalf("LatestRiskRulesForIntent() error = %v", err)
+		t.Fatalf("ReviewRiskRulesForIntent() error = %v", err)
 	}
 	found := false
 	for _, rule := range rules {
@@ -39,7 +39,7 @@ func TestLatestRiskRulesForIntent(t *testing.T) {
 	if !found {
 		t.Fatalf("risk rules = %+v, want AMOUNT_MISMATCH", rules)
 	}
-	if empty, err := store.LatestRiskRulesForIntent(ctx, tenant.ID, "00000000-0000-4000-8000-000000000000"); err != nil || len(empty) != 0 {
+	if empty, err := store.ReviewRiskRulesForIntent(ctx, tenant.ID, "00000000-0000-4000-8000-000000000000"); err != nil || len(empty) != 0 {
 		t.Fatalf("unknown intent rules = %+v, %v", empty, err)
 	}
 }
@@ -173,5 +173,67 @@ func TestListPaymentIntentsFiltersBySpanishStateAndIncludesPayer(t *testing.T) {
 	}
 	if _, err := store.ListPaymentIntentsByState(ctx, tenant.ID, domain.IntentState("otro"), 50, 0); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("invalid state error = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestIntentViewsAreTenantIsolated(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	tenantA, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "iso-a@example.com", AccountSuffix: "4321", AccountKey: "3000000000", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantB, err := store.CreateTenant(ctx, NewTenant{RegisteredEmail: "iso-b@example.com", AccountSuffix: "9876", AccountKey: "3000000001", InboundDomain: "in.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentA, err := store.CreatePaymentIntentDetailed(ctx, domain.NewPaymentIntent{
+		TenantID: tenantA.ID, IdempotencyKey: "iso-a", BaseAmountCents: 100000, TTL: time.Hour, Concept: "Solo A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentB, err := store.CreatePaymentIntentDetailed(ctx, domain.NewPaymentIntent{
+		TenantID: tenantB.ID, IdempotencyKey: "iso-b", BaseAmountCents: 100000, TTL: time.Hour, Concept: "Solo B",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE payment_intents SET review_required=true, review_reason='RISK_THRESHOLD' WHERE tenant_id=$1 AND id=$2`, tenantB.ID, intentB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateVerification(ctx, tenantB.ID, domain.VerificationRequest{
+		PaymentIntentID: intentB.ID, AmountCents: intentB.ExpectedAmountCents + 1,
+		PayerName: "Ana Pérez", TransferAt: time.Now().UTC(),
+	}, domain.VerificationPolicy{TransferWindow: 15 * time.Minute, ReceiptDistanceThreshold: 6}); err != nil {
+		t.Fatal(err)
+	}
+
+	listA, err := store.ListPaymentIntentsByState(ctx, tenantA.ID, "", 50, 0)
+	if err != nil || len(listA) != 1 || listA[0].ID != intentA.ID {
+		t.Fatalf("tenant A list = %+v, %v; want only %s", listA, err, intentA.ID)
+	}
+	reviewA, err := store.ListPaymentIntentsByState(ctx, tenantA.ID, domain.IntentStateReview, 50, 0)
+	if err != nil || len(reviewA) != 0 {
+		t.Fatalf("tenant A review list = %+v, %v; want empty", reviewA, err)
+	}
+	reviewB, err := store.ListPaymentIntentsByState(ctx, tenantB.ID, domain.IntentStateReview, 50, 0)
+	if err != nil || len(reviewB) != 1 || reviewB[0].ID != intentB.ID {
+		t.Fatalf("tenant B review list = %+v, %v; want only %s", reviewB, err, intentB.ID)
+	}
+
+	rulesB, err := store.ReviewRiskRulesForIntent(ctx, tenantB.ID, intentB.ID)
+	if err != nil || len(rulesB) == 0 {
+		t.Fatalf("tenant B rules = %+v, %v; want AMOUNT_MISMATCH", rulesB, err)
+	}
+	if rulesA, err := store.ReviewRiskRulesForIntent(ctx, tenantA.ID, intentB.ID); err != nil || len(rulesA) != 0 {
+		t.Fatalf("tenant A read B's rules = %+v, %v; want empty", rulesA, err)
+	}
+
+	if concept, err := store.PaymentIntentConcept(ctx, tenantA.ID, intentB.ID); err == nil || concept != "" {
+		t.Fatalf("tenant A read B's concept = %q, %v; want empty error", concept, err)
+	}
+	if concept, err := store.PaymentIntentConcept(ctx, tenantB.ID, intentB.ID); err != nil || concept != "Solo B" {
+		t.Fatalf("tenant B concept = %q, %v; want Solo B", concept, err)
 	}
 }

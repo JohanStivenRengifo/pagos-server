@@ -15,8 +15,8 @@
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <div class="field">
       <label for="payment_intent_id">ID del cobro</label>
-      <input id="payment_intent_id" name="payment_intent_id" type="text" required>
-      <p class="hint">Aparece en el link de pago o en la lista de cobros.</p>
+      <input id="payment_intent_id" name="payment_intent_id" type="text" required value="{{.VerifierIntentID}}">
+      <p class="hint">Aparece en la lista de cobros o en el botón "Verificar" de cada cobro.</p>
     </div>
     <div class="field">
       <label for="amount">Monto que vio en el comprobante</label>

@@ -332,7 +332,7 @@ func (s *Server) buildReviewPageData(r *http.Request, session ui.Session, errMsg
 				item.DateLabel = ui.FormatBogota(message.ReceivedAt)
 			}
 			if item.SuggestedIntentID != "" {
-				rules, _ := s.store.LatestRiskRulesForIntent(ctx, session.TenantID, item.SuggestedIntentID)
+				rules, _ := s.store.ReviewRiskRulesForIntent(ctx, session.TenantID, item.SuggestedIntentID)
 				for _, rule := range rules {
 					item.Rules = append(item.Rules, riskRuleViewFor(rule))
 				}
@@ -341,9 +341,24 @@ func (s *Server) buildReviewPageData(r *http.Request, session ui.Session, errMsg
 		}
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].ReceivedAt.After(items[j].ReceivedAt) })
+
+	reviewIntents, _ := s.store.ListPaymentIntentsByState(ctx, session.TenantID, domain.IntentStateReview, 50, 0)
+	intentViews := make([]reviewIntentView, 0, len(reviewIntents))
+	for _, intent := range reviewIntents {
+		view := reviewIntentView{
+			PaymentIntent: intent,
+			AmountLabel:   ui.FormatCOP(intent.ExpectedAmountCents),
+			ReasonLabel:   reviewReasonLabel(intent.ReviewReason),
+		}
+		rules, _ := s.store.ReviewRiskRulesForIntent(ctx, session.TenantID, intent.ID)
+		for _, rule := range rules {
+			view.Rules = append(view.Rules, riskRuleViewFor(rule))
+		}
+		intentViews = append(intentViews, view)
+	}
 	return pageData{
 		Title: "Revisión", Session: &session, CSRFToken: session.CSRFToken,
-		ReviewItems: items, Error: errMsg, Success: successMsg,
+		ReviewItems: items, ReviewIntents: intentViews, Error: errMsg, Success: successMsg,
 	}
 }
 
@@ -429,11 +444,11 @@ func (s *Server) verifierPage(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
-	s.renderVerifier(w, r, session, "", nil)
+	s.renderVerifier(w, r, session, "", nil, strings.TrimSpace(r.URL.Query().Get("intent_id")))
 }
 
-func (s *Server) renderVerifier(w http.ResponseWriter, r *http.Request, session ui.Session, errMsg string, result *domain.VerificationResult) {
-	data := pageData{Title: "Verificador", Session: &session, CSRFToken: session.CSRFToken, Error: errMsg}
+func (s *Server) renderVerifier(w http.ResponseWriter, r *http.Request, session ui.Session, errMsg string, result *domain.VerificationResult, prefillIntentID string) {
+	data := pageData{Title: "Verificador", Session: &session, CSRFToken: session.CSRFToken, Error: errMsg, VerifierIntentID: prefillIntentID}
 	if result != nil {
 		view := verificationViewFor(*result)
 		data.VerificationView = &view
@@ -454,7 +469,7 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 		if err := r.ParseMultipartForm(5 << 20); err != nil {
-			s.renderVerifier(w, r, session, "No pudimos leer el comprobante. Intenta de nuevo.", nil)
+			s.renderVerifier(w, r, session, "No pudimos leer el comprobante. Intenta de nuevo.", nil, "")
 			return
 		}
 	} else if err := r.ParseForm(); err != nil {
@@ -486,16 +501,16 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 		defer file.Close()
 		raw, readErr := io.ReadAll(io.LimitReader(file, 5<<20+1))
 		if readErr != nil {
-			s.renderVerifier(w, r, session, "No pudimos leer el comprobante.", nil)
+			s.renderVerifier(w, r, session, "No pudimos leer el comprobante.", nil, req.PaymentIntentID)
 			return
 		}
 		if len(raw) > 5<<20 {
-			s.renderVerifier(w, r, session, "El comprobante debe pesar máximo 5 MB.", nil)
+			s.renderVerifier(w, r, session, "El comprobante debe pesar máximo 5 MB.", nil, req.PaymentIntentID)
 			return
 		}
 		hashes, hashErr := receipt.HashReceipt(raw)
 		if hashErr != nil {
-			s.renderVerifier(w, r, session, "El comprobante debe ser una imagen PNG, JPEG o GIF válida.", nil)
+			s.renderVerifier(w, r, session, "El comprobante debe ser una imagen PNG, JPEG o GIF válida.", nil, req.PaymentIntentID)
 			return
 		}
 		req.Receipt = &hashes
@@ -503,11 +518,11 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 	policy := domain.VerificationPolicy{TransferWindow: s.verificationWindow, ReceiptDistanceThreshold: defaultReceiptDistanceThreshold}
 	result, err := s.store.CreateVerification(r.Context(), session.TenantID, req, policy)
 	if err != nil {
-		s.renderVerifier(w, r, session, verificationErrorMsg(err), nil)
+		s.renderVerifier(w, r, session, verificationErrorMsg(err), nil, req.PaymentIntentID)
 		return
 	}
 	res := result
-	s.renderVerifier(w, r, session, "", &res)
+	s.renderVerifier(w, r, session, "", &res, req.PaymentIntentID)
 }
 
 func verificationErrorMsg(err error) string {

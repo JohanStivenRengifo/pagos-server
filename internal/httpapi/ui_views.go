@@ -48,6 +48,13 @@ type riskRuleView struct {
 	Explanation string
 }
 
+type reviewIntentView struct {
+	domain.PaymentIntent
+	AmountLabel string
+	ReasonLabel string
+	Rules       []riskRuleView
+}
+
 type verificationView struct {
 	Label          string
 	Recommendation string
@@ -181,9 +188,16 @@ func verificationViewFor(result domain.VerificationResult) verificationView {
 		view.Tone = "danger"
 	}
 	if result.ReviewRequired || (result.Risk != nil && result.Risk.ReviewRequired) {
+		// A VERIFIED match with a pending review is not permission to deliver:
+		// never leave a green "Entrega el producto" next to a review warning.
+		if view.Tone != "danger" {
+			view.Tone = "warn"
+		}
+		view.Recommendation = "No entregues el producto hasta que un administrador revise."
 		view.Detail = "Requiere revisión de un administrador antes de entregar."
+		return view
 	}
-	if result.Reason != "" && view.Detail == "" {
+	if result.Reason != "" {
 		view.Detail = reviewReasonLabel(result.Reason)
 	}
 	return view

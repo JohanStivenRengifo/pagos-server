@@ -10,6 +10,8 @@
     <p class="amount">{{formatCOP .CreatedIntent.ExpectedAmountCents}}</p>
     <p>Pide al cliente transferir <strong>exactamente</strong> este monto. El monto no es redondo a propósito: ese valor único identifica el pago entre todos los cobros.</p>
     {{if .CreatedIntent.Concept}}<p><strong>Concepto:</strong> {{.CreatedIntent.Concept}}</p>{{end}}
+    <p><strong>ID del cobro:</strong> <code>{{.CreatedIntent.ID}}</code></p>
+    <p><a href="/verifier?intent_id={{.CreatedIntent.ID}}">Verificar este cobro</a></p>
     {{if .PublicURL}}
     <p><strong>Link de pago:</strong> <a href="/p/{{.CreatedIntent.PublicToken}}">/p/{{.CreatedIntent.PublicToken}}</a></p>
     <p><a class="button-link" href="{{.WhatsAppURL}}" target="_blank" rel="noopener">Enviar por WhatsApp</a></p>
@@ -66,10 +68,11 @@
     <div class="table-wrap">
       <table id="intents-table">
         <caption class="visually-hidden">Cobros del negocio</caption>
-        <thead><tr><th scope="col">Concepto</th><th scope="col">Monto</th><th scope="col">Estado</th><th scope="col">Pagador</th><th scope="col">Hora de la transferencia</th><th scope="col">Vence</th><th scope="col">Acciones</th></tr></thead>
+        <thead><tr><th scope="col">ID</th><th scope="col">Concepto</th><th scope="col">Monto</th><th scope="col">Estado</th><th scope="col">Pagador</th><th scope="col">Hora de la transferencia</th><th scope="col">Vence</th><th scope="col">Acciones</th></tr></thead>
         <tbody>
         {{range .IntentRows}}
           <tr>
+            <td><code>{{.ID}}</code></td>
             <td>{{if .Concept}}{{.Concept}}{{else}}<span class="muted">Sin concepto</span>{{end}}</td>
             <td>{{formatCOP .ExpectedAmountCents}}</td>
             <td><span class="badge badge--{{.State}}">{{.StateLabel}}</span></td>
@@ -77,6 +80,7 @@
             <td>{{if .TransferAtLabel}}{{.TransferAtLabel}}{{else}}<span class="muted">Sin dato</span>{{end}}</td>
             <td>{{.ExpiresLabel}}</td>
             <td>
+              <a href="/verifier?intent_id={{.ID}}">Verificar</a>
               {{if $.Permissions.Allows "intents.create"}}
               <form method="post" action="/intents" class="inline">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -89,7 +93,7 @@
             </td>
           </tr>
         {{else}}
-          <tr><td colspan="7" class="muted">No hay cobros con este estado.</td></tr>
+          <tr><td colspan="8" class="muted">No hay cobros con este estado.</td></tr>
         {{end}}
         </tbody>
       </table>
