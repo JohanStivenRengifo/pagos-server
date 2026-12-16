@@ -40,6 +40,11 @@ type Config struct {
 	MailSMTPUsername                string
 	MailSMTPPassword                string
 	MailFrom                        string
+	TelegramBotToken                string
+	TelegramBotUsername             string
+	TelegramWebhookSecret           string
+	TelegramAPIBaseURL              string
+	PanelBaseURL                    string
 }
 
 func Load() (Config, error) {
@@ -181,6 +186,17 @@ func Load() (Config, error) {
 	cfg.MailFrom = strings.TrimSpace(os.Getenv("MAIL_FROM"))
 	if cfg.MailSMTPPort < 1 || cfg.MailSMTPPort > 65535 {
 		return Config{}, errors.New("MAIL_SMTP_PORT must be between 1 and 65535")
+	}
+	cfg.TelegramBotToken = strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	cfg.TelegramBotUsername = strings.TrimPrefix(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")), "@")
+	cfg.TelegramWebhookSecret = strings.TrimSpace(os.Getenv("TELEGRAM_WEBHOOK_SECRET"))
+	cfg.TelegramAPIBaseURL = envOrDefault("TELEGRAM_API_BASE_URL", "https://api.telegram.org")
+	cfg.PanelBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("PANEL_BASE_URL")), "/")
+	if cfg.PanelBaseURL != "" && !strings.HasPrefix(cfg.PanelBaseURL, "https://") && !strings.HasPrefix(cfg.PanelBaseURL, "http://") {
+		return Config{}, errors.New("PANEL_BASE_URL must start with http:// or https://")
+	}
+	if cfg.TelegramBotToken != "" && cfg.TelegramWebhookSecret == "" {
+		return Config{}, errors.New("TELEGRAM_WEBHOOK_SECRET is required when TELEGRAM_BOT_TOKEN is set")
 	}
 	return cfg, nil
 }

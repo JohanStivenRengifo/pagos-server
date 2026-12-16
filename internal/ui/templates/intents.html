@@ -71,7 +71,7 @@
         <thead><tr><th scope="col">ID</th><th scope="col">Concepto</th><th scope="col">Monto</th><th scope="col">Estado</th><th scope="col">Pagador</th><th scope="col">Hora de la transferencia</th><th scope="col">Vence</th><th scope="col">Acciones</th></tr></thead>
         <tbody>
         {{range .IntentRows}}
-          <tr>
+          <tr id="intent-{{.ID}}">
             <td><code>{{.ID}}</code></td>
             <td>{{if .Concept}}{{.Concept}}{{else}}<span class="muted">Sin concepto</span>{{end}}</td>
             <td>{{formatCOP .ExpectedAmountCents}}</td>

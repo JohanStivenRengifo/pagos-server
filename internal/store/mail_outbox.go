@@ -1,4 +1,4 @@
-﻿package store
+package store
 
 import (
 	"context"
@@ -32,13 +32,21 @@ func (s *Store) EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (
 		return domain.MailOutboxMessage{}, fmt.Errorf("%w: invalid mail message", ErrInvalidInput)
 	}
 	maxAttempts := msg.MaxAttempts
-	if maxAttempts <= 0 { maxAttempts = 5 }
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
 	status := msg.Status
-	if status == "" { status = domain.MailOutboxPending }
+	if status == "" {
+		status = domain.MailOutboxPending
+	}
 	next := msg.NextAttemptAt
-	if next.IsZero() { next = time.Now().UTC() }
+	if next.IsZero() {
+		next = time.Now().UTC()
+	}
 	var tenantArg any
-	if strings.TrimSpace(msg.TenantID) != "" { tenantArg = strings.TrimSpace(msg.TenantID) }
+	if strings.TrimSpace(msg.TenantID) != "" {
+		tenantArg = strings.TrimSpace(msg.TenantID)
+	}
 	var out domain.MailOutboxMessage
 	err := s.withMailSystemTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
@@ -52,8 +60,12 @@ func (s *Store) EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (
 }
 
 func (s *Store) ClaimPendingMail(ctx context.Context, now time.Time, limit int) ([]domain.MailOutboxMessage, error) {
-	if limit <= 0 { limit = 20 }
-	if limit > 100 { limit = 100 }
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
 	out := make([]domain.MailOutboxMessage, 0)
 	err := s.withMailSystemTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
@@ -70,7 +82,9 @@ func (s *Store) ClaimPendingMail(ctx context.Context, now time.Time, limit int) 
 			WHERE m.id = c.id
 			RETURNING m.id, COALESCE(m.tenant_id::text,''), m.to_email, m.subject, m.body_text, m.body_html, m.status, m.attempts, m.max_attempts, m.next_attempt_at, m.last_attempt_at, m.last_error, m.created_at, m.sent_at, m.dedupe_key`,
 			now.UTC(), limit)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 		for rows.Next() {
 			var m domain.MailOutboxMessage
@@ -92,9 +106,14 @@ func (s *Store) MarkMailSent(ctx context.Context, id string, now time.Time) erro
 }
 
 func (s *Store) MarkMailFailed(ctx context.Context, id string, now time.Time, nextAttemptAt time.Time, lastError string, dead bool) error {
-	if len(lastError) > 512 { lastError = lastError[:512] }
-	status := domain.MailOutboxFailed
-	if dead { status = domain.MailOutboxDead }
+	if len(lastError) > 512 {
+		lastError = lastError[:512]
+	}
+	// A retriable failure stays claimable; only a dead letter leaves the queue.
+	status := domain.MailOutboxPending
+	if dead {
+		status = domain.MailOutboxDead
+	}
 	return s.withMailSystemTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE mail_outbox SET status=$2, next_attempt_at=$3, last_error=$4 WHERE id=$1`, id, string(status), nextAttemptAt.UTC(), lastError)
 		return err

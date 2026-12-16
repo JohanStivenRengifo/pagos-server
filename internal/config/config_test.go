@@ -31,6 +31,11 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("RAW_MAIL_PREVIOUS_KEYS", "")
 	t.Setenv("RETENTION_POLL_INTERVAL", "")
 	t.Setenv("PUBLIC_TOKEN_KEY", strings.Repeat("p", 32))
+	t.Setenv("TELEGRAM_BOT_TOKEN", "")
+	t.Setenv("TELEGRAM_BOT_USERNAME", "")
+	t.Setenv("TELEGRAM_WEBHOOK_SECRET", "")
+	t.Setenv("TELEGRAM_API_BASE_URL", "")
+	t.Setenv("PANEL_BASE_URL", "")
 }
 
 func TestLoadUsesSafeDefaults(t *testing.T) {
@@ -42,6 +47,26 @@ func TestLoadUsesSafeDefaults(t *testing.T) {
 	}
 	if cfg.HTTPAddr != ":8080" || cfg.SMTPAddr != ":25" || cfg.SMTPDomain != "in.tudominio.co" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadConfiguresPanelBaseURL(t *testing.T) {
+	setRequiredEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.PanelBaseURL != "" {
+		t.Fatalf("PanelBaseURL default = %q, want empty", cfg.PanelBaseURL)
+	}
+	t.Setenv("PANEL_BASE_URL", "https://panel.example.com/")
+	cfg, err = Load()
+	if err != nil || cfg.PanelBaseURL != "https://panel.example.com" {
+		t.Fatalf("PanelBaseURL = %q, %v", cfg.PanelBaseURL, err)
+	}
+	t.Setenv("PANEL_BASE_URL", "panel.example.com")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted a PANEL_BASE_URL without scheme")
 	}
 }
 
@@ -298,5 +323,21 @@ func TestLoadReadsPublicTokenKey(t *testing.T) {
 	}
 	if string(cfg.PublicTokenKey) != want {
 		t.Fatalf("PublicTokenKey = %q", string(cfg.PublicTokenKey))
+	}
+}
+
+func TestLoadRequiresTelegramWebhookSecretWithBotToken(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("TELEGRAM_BOT_TOKEN", "123:token")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted a bot token without a webhook secret")
+	}
+	t.Setenv("TELEGRAM_WEBHOOK_SECRET", "webhook-secret")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.TelegramBotToken != "123:token" || cfg.TelegramWebhookSecret != "webhook-secret" {
+		t.Fatalf("telegram config = %+v", cfg)
 	}
 }

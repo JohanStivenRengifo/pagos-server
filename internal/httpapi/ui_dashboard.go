@@ -552,6 +552,14 @@ func (s *Server) onboardingPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.buildOnboardingPageData(r, session, "", "")
+	// A notification can deep-link to the forwarding step even after the
+	// wizard advanced, so people can reconnect a broken forward.
+	if raw := strings.TrimSpace(r.URL.Query().Get("paso")); raw != "" && session.TenantID != "" {
+		if step, err := strconv.Atoi(raw); err == nil && step >= 1 && step <= 5 {
+			data.WizardStep = step
+			data.OnboardingSteps = buildOnboardingSteps(step)
+		}
+	}
 	s.renderPage(w, "Onboarding", "onboardingContent", data)
 }
 

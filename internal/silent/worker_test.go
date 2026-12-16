@@ -42,6 +42,43 @@ func TestRunOnceProcessesBoundedPagesAndEvaluatesEachTenant(t *testing.T) {
 	}
 }
 
+func TestRunOnceNotifiesOnlyOpenSilentIncidents(t *testing.T) {
+	repo := &stubSilentRepository{
+		pages:  map[string][]string{"": {"tenant-a", "tenant-b"}},
+		silent: map[string]bool{"tenant-a": true, "tenant-b": false},
+	}
+	notifier := &stubSilentNotifier{}
+	cfg := DefaultConfig()
+	cfg.Notifier = notifier
+	detector, err := New(repo, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := detector.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce() error = %v", err)
+	}
+	if len(notifier.tenants) != 1 || notifier.tenants[0] != "tenant-a" || notifier.incidents[0] != 1 {
+		t.Fatalf("notified = %v incidents = %v, want only tenant-a", notifier.tenants, notifier.incidents)
+	}
+	if notifier.reasons[0] != domain.SilentTenantReasonSilence {
+		t.Fatalf("reason = %v", notifier.reasons)
+	}
+}
+
+type stubSilentNotifier struct {
+	tenants   []string
+	incidents []int64
+	reasons   []domain.SilentTenantReason
+	err       error
+}
+
+func (n *stubSilentNotifier) NotifySilentTenant(_ context.Context, tenantID string, incidentNumber int64, reason domain.SilentTenantReason) error {
+	n.tenants = append(n.tenants, tenantID)
+	n.incidents = append(n.incidents, incidentNumber)
+	n.reasons = append(n.reasons, reason)
+	return n.err
+}
+
 func TestRunOnceContinuesAfterOneTenantFails(t *testing.T) {
 	repo := &stubSilentRepository{
 		pages:      map[string][]string{"": {"tenant-a", "tenant-b"}},

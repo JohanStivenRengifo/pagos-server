@@ -49,11 +49,31 @@ control no se renderiza.
 | Llaves API | `GET/POST /keys` | `keys.manage` | `403` | `403` |
 | Webhooks | `GET/POST /webhooks` | `webhooks.manage` | `403` | `403` |
 | Auditoría | `GET /audit` | `audit.view` | `403` | `403` |
+| Notificaciones | `GET/POST /notifications*` | Autenticado (propias); hora del resumen: `settings.manage` | Permitido | Permitido |
 | Sesiones propias | `GET /sessions` | Autenticado | Permitido | Permitido |
 
 La navegación del panel (`home.html`) solo muestra los enlaces permitidos. Un
 `VIEWER` no ve el formulario de creación ni los botones de revocar link en
 `/intents`.
+
+## Notificaciones
+
+Cada persona elige qué eventos recibe por canal (`PANEL`, `TELEGRAM`,
+`CORREO`). La fuente de verdad de los valores iniciales es
+`domain.DefaultNotificationPreferences` (`internal/domain/notifications.go`):
+
+| Rol | Valores por defecto |
+|---|---|
+| `OWNER` / `ADMIN` | Todos los eventos en todos los canales. |
+| `CASHIER` | Pago confirmado y pago tarde en panel y Telegram; resumen diario solo en panel. Sin revisión, reenvío roto ni correo. |
+| `VIEWER` | Solo panel, para pago confirmado, pago tarde, revisión y resumen diario. Sin Telegram, correo ni reenvío roto. |
+
+Eventos: `PAYMENT_CONFIRMED`, `PAYMENT_LATE`, `REVIEW_REQUIRED`,
+`FORWARDING_BROKEN` (alertas silenciosas / reenvío roto) y `DAILY_SUMMARY`.
+Cambiar preferencias es siempre sobre la propia persona; la hora del resumen
+diario es configuración del negocio y exige `settings.manage`. El enlace de
+vinculación de Telegram es de un solo uso, vence a los 15 minutos y solo se
+guarda su hash.
 
 ## Invariantes
 

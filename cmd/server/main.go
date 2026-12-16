@@ -16,6 +16,7 @@ import (
 	"pagos/internal/httpapi"
 	"pagos/internal/inbound"
 	mailpkg "pagos/internal/mail"
+	"pagos/internal/notify"
 	"pagos/internal/retention"
 	"pagos/internal/silent"
 	"pagos/internal/store"
@@ -56,7 +57,12 @@ func run(ctx context.Context, cfg config.Config) error {
 	}
 	defer repo.Close()
 
-	errCh := make(chan error, 5)
+	errCh := make(chan error, 8)
+	telegramClient := notify.NewTelegramClient(notify.TelegramConfig{
+		BaseURL: cfg.TelegramAPIBaseURL,
+		Token:   cfg.TelegramBotToken,
+	})
+	notificationService := notify.NewService(repo, telegramClient, notify.Config{BotUsername: cfg.TelegramBotUsername, PanelBaseURL: cfg.PanelBaseURL})
 	worker, err := webhookworker.New(repo, webhookworker.NewHTTPSender(&http.Client{Timeout: cfg.WebhookRequestTimeout}), webhookworker.Config{
 		RetryPolicy:  domain.RetryPolicy{MaxAttempts: cfg.WebhookMaxAttempts, InitialBackoff: cfg.WebhookRetryBase, MaxBackoff: cfg.WebhookRetryMax},
 		PollInterval: cfg.WebhookPollInterval,
@@ -89,6 +95,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		},
 		PollInterval: cfg.SilentTenantPollInterval,
 		TenantLimit:  100,
+		Notifier:     notificationService,
 	})
 	if err != nil {
 		cancelWorker()
@@ -134,6 +141,7 @@ func run(ctx context.Context, cfg config.Config) error {
 	}()
 
 	service := inbound.NewServiceWithResolver(repo)
+	service.SetPaymentNotifier(notificationService)
 	smtpServer := smtp.NewServer(inbound.NewBackendWithContext(ctx, tenantResolver{repo: repo}, service))
 	smtpServer.Addr = cfg.SMTPAddr
 	smtpServer.Domain = cfg.SMTPDomain
@@ -168,10 +176,59 @@ func run(ctx context.Context, cfg config.Config) error {
 			errCh <- err
 		}
 	}()
+
+	summaryWorker, err := notify.NewSummaryWorker(repo, notificationService, notify.DefaultSummaryConfig())
+	if err != nil {
+		cancelMail()
+		return err
+	}
+	summaryCtx, cancelSummary := context.WithCancel(ctx)
+	summaryDone := make(chan struct{})
+	defer func() {
+		cancelSummary()
+		if err := waitForWorker(summaryDone, 5*time.Second); err != nil {
+			log.Printf("daily summary worker did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(summaryDone)
+		if err := summaryWorker.Run(summaryCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
+
+	var telegramWorker *notify.Worker
+	if cfg.TelegramBotToken != "" {
+		telegramWorker, err = notify.NewWorker(repo, telegramClient, notify.DefaultWorkerConfig())
+		if err != nil {
+			cancelMail()
+			cancelSummary()
+			return err
+		}
+	}
+	telegramCtx, cancelTelegram := context.WithCancel(ctx)
+	telegramDone := make(chan struct{})
+	defer func() {
+		cancelTelegram()
+		if err := waitForWorker(telegramDone, 5*time.Second); err != nil {
+			log.Printf("telegram worker did not stop gracefully: %v", err)
+		}
+	}()
+	if telegramWorker != nil {
+		go func() {
+			defer close(telegramDone)
+			if err := telegramWorker.Run(telegramCtx); err != nil && !errors.Is(err, context.Canceled) {
+				errCh <- err
+			}
+		}()
+	} else {
+		close(telegramDone)
+	}
 	httpServer := &http.Server{
 		Addr: cfg.HTTPAddr,
-		Handler: httpapi.NewWithOperationalMetrics(repo, cfg.AdminToken, cfg.VerificationMinCents,
+		Handler: httpapi.NewWithNotificationCenter(repo, cfg.AdminToken, cfg.VerificationMinCents,
 			cfg.VerificationMaxCents, service.Metrics(), repo, detector.Policy(), mailer,
+			notificationService, cfg.TelegramWebhookSecret,
 			time.Duration(cfg.VerificationWindowMinutes)*time.Minute),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -188,6 +245,8 @@ func run(ctx context.Context, cfg config.Config) error {
 		cancelDetector()
 		cancelRetention()
 		cancelMail()
+		cancelSummary()
+		cancelTelegram()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
 	case err := <-errCh:
@@ -195,6 +254,8 @@ func run(ctx context.Context, cfg config.Config) error {
 		cancelDetector()
 		cancelRetention()
 		cancelMail()
+		cancelSummary()
+		cancelTelegram()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err
 	}

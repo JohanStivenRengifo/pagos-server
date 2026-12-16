@@ -26,11 +26,14 @@ func uiLogin(t *testing.T, fake *fakeStore, key string) (string, string) {
 		"key-write":    {tenantID: "11111111-1111-4111-8111-111111111111", role: domain.RoleViewer, scopes: []domain.Scope{domain.ScopeIntentsWrite}, email: "write@example.com"},
 		"key-webhooks": {tenantID: "11111111-1111-4111-8111-111111111111", role: domain.RoleViewer, scopes: []domain.Scope{domain.ScopeWebhooksManage}, email: "wh@example.com"},
 		"key-cashier":  {tenantID: "11111111-1111-4111-8111-111111111111", userID: "99999999-9999-4999-8999-999999999999", role: domain.RoleCashier, scopes: []domain.Scope{domain.ScopeAdmin}, email: "cashier@example.com"},
+		"key-viewer":   {tenantID: "11111111-1111-4111-8111-111111111111", userID: "88888888-8888-4888-8888-888888888888", role: domain.RoleViewer, scopes: []domain.Scope{domain.ScopeIntentsRead}, email: "viewer@example.com"},
 		"key-owner":    {tenantID: "11111111-1111-4111-8111-111111111111", userID: "11111111-1111-4111-8111-111111111112", role: domain.RoleOwner, scopes: []domain.Scope{domain.ScopeAdmin}, email: "owner@example.com"},
 		"key-admin":    {tenantID: "11111111-1111-4111-8111-111111111111", userID: "acacacac-acac-4cac-8cac-acacacacacac", role: domain.RoleAdmin, scopes: []domain.Scope{domain.ScopeAdmin}, email: "admin@example.com"},
 	}
 	i, ok := m[key]
-	if !ok { t.Fatalf("unknown key %q", key) }
+	if !ok {
+		t.Fatalf("unknown key %q", key)
+	}
 	raw := "session-token-" + key
 	csrf := "csrf-token-" + key
 	now := time.Now().UTC()

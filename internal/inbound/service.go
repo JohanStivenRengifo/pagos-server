@@ -33,6 +33,12 @@ type Repository interface {
 	AppendAudit(ctx context.Context, entry domain.AuditEntry) error
 }
 
+// PaymentNotifier is the optional hook that turns a matched transfer into a
+// "pago confirmado" notification. The notification center implements it.
+type PaymentNotifier interface {
+	NotifyPaymentMatched(ctx context.Context, in domain.PaymentMatched) error
+}
+
 type Service struct {
 	repo     Repository
 	lookup   pagosmail.LookupTXT
@@ -40,6 +46,7 @@ type Service struct {
 	parsers  []domain.Parser
 	metrics  *observability.MailMetrics
 	logger   *slog.Logger
+	notifier PaymentNotifier
 }
 
 func NewService(repo Repository, lookup pagosmail.LookupTXT) *Service {
@@ -62,6 +69,10 @@ func NewServiceWithResolver(repo Repository) *Service {
 }
 
 func (s *Service) Metrics() *observability.MailMetrics { return s.metrics }
+
+// SetPaymentNotifier wires the notification center after construction so the
+// mail path keeps working without one.
+func (s *Service) SetPaymentNotifier(notifier PaymentNotifier) { s.notifier = notifier }
 
 func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error {
 	if len(raw) == 0 || len(raw) > 1<<20 {
@@ -141,7 +152,7 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 		return s.repo.RecordReview(ctx, bankReview(tenant.ID, authenticated, payment, parserVersion, "REJECTED_FOREIGN_ACCOUNT", "destination account number or key is not registered for tenant"))
 	}
 	bodyHash := sha256.Sum256(payment.NormalizedBody)
-	_, err = s.repo.IngestBankMessage(ctx, store.BankMessage{
+	result, err := s.repo.IngestBankMessage(ctx, store.BankMessage{
 		TenantID:      tenant.ID,
 		Source:        bankSource,
 		ParserVersion: parserVersion,
@@ -154,7 +165,24 @@ func (s *Service) Ingest(ctx context.Context, tenantID string, raw []byte) error
 		Payment:       payment,
 		Raw:           authenticated.Raw,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if s.notifier != nil && !result.Duplicate && result.PaymentIntentID != "" &&
+		(result.Status == "MATCHED" || result.Status == "LATE_MATCHED") {
+		paidAt := payment.Date
+		if paidAt.IsZero() {
+			paidAt = time.Now().UTC()
+		}
+		if notifyErr := s.notifier.NotifyPaymentMatched(ctx, domain.PaymentMatched{
+			TenantID: tenant.ID, PaymentIntentID: result.PaymentIntentID,
+			AmountCents: payment.AmountCents, PayerName: payment.PayerName,
+			PaidAt: paidAt, Late: result.Status == "LATE_MATCHED",
+		}); notifyErr != nil {
+			s.logger.Warn("payment notification failed", "error", notifyErr, "tenant_id", tenant.ID)
+		}
+	}
+	return nil
 }
 
 func (s *Service) parse(raw []byte) (domain.ParsedTransfer, string, error) {

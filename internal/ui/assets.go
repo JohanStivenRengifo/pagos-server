@@ -2,13 +2,12 @@ package ui
 
 import (
 	"embed"
-	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
-	"strconv"
-	"strings"
 	"time"
+
+	"pagos/internal/domain"
 )
 
 //go:embed templates/*.html
@@ -18,25 +17,7 @@ var templateFS embed.FS
 var staticFS embed.FS
 
 func FormatCOP(cents int64) string {
-	sign := ""
-	if cents < 0 {
-		sign = "-"
-		cents = -cents
-	}
-	pesos := cents / 100
-	rem := cents % 100
-	pStr := strconv.FormatInt(pesos, 10)
-	var parts []string
-	for len(pStr) > 3 {
-		parts = append([]string{pStr[len(pStr)-3:]}, parts...)
-		pStr = pStr[:len(pStr)-3]
-	}
-	parts = append([]string{pStr}, parts...)
-	formatted := sign + "$" + strings.Join(parts, ".")
-	if rem != 0 {
-		formatted += fmt.Sprintf(",%02d", rem)
-	}
-	return formatted
+	return domain.FormatCOP(cents)
 }
 
 func FormatBogota(t time.Time) string {

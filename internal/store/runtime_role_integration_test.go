@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -164,13 +165,21 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens, `+quotedSchema+`.otp_challenges, `+quotedSchema+`.person_sessions, `+quotedSchema+`.mail_outbox, `+quotedSchema+`.onboarding_wizard, `+quotedSchema+`.tenant_branding, `+quotedSchema+`.team_invitations TO `+quotedRuntime); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens, `+quotedSchema+`.otp_challenges, `+quotedSchema+`.person_sessions, `+quotedSchema+`.mail_outbox, `+quotedSchema+`.onboarding_wizard, `+quotedSchema+`.tenant_branding, `+quotedSchema+`.team_invitations, `+quotedSchema+`.notification_preferences, `+quotedSchema+`.notifications, `+quotedSchema+`.telegram_links, `+quotedSchema+`.telegram_link_tokens, `+quotedSchema+`.telegram_outbox, `+quotedSchema+`.notification_rate_windows, `+quotedSchema+`.tenant_notification_settings TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.memberships TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.tenant_branding TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	// Moving or disconnecting a Telegram chat deletes the link row; a new link
+	// token deletes the person's previous unused tokens.
+	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.telegram_links TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.telegram_link_tokens TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
@@ -278,6 +287,64 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	}
 	if err := repo.RevokeMembership(ctx, tenant.ID, memberMembership.ID, domain.RoleOwner, ownerUser.ID); err != nil {
 		t.Fatalf("runtime membership revoke: %v", err)
+	}
+	// Notification center: preferences, panel rows, Telegram link and outbox,
+	// rate windows and the daily-summary settings all run as the runtime role.
+	if err := repo.EnsureNotificationPreferences(ctx, tenant.ID, ownerUser.ID, domain.DefaultNotificationPreferences(domain.RoleOwner)); err != nil {
+		t.Fatalf("runtime notification preferences: %v", err)
+	}
+	if err := repo.SaveNotificationPreferences(ctx, tenant.ID, ownerUser.ID, []domain.NotificationPreference{{
+		Event: domain.NotificationEventDailySummary, Channel: domain.NotificationChannelEmail, Enabled: false,
+	}}); err != nil {
+		t.Fatalf("runtime save notification preferences: %v", err)
+	}
+	if _, err := repo.ListNotificationPreferences(ctx, tenant.ID, ownerUser.ID); err != nil {
+		t.Fatalf("runtime list notification preferences: %v", err)
+	}
+	notification, _, err := repo.CreateNotification(ctx, domain.Notification{
+		TenantID: tenant.ID, UserID: ownerUser.ID, Event: domain.NotificationEventPaymentConfirmed,
+		Channel: domain.NotificationChannelTelegram, DedupeKey: "runtime-notify", Title: "Pago", Body: "Pago confirmado", CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("runtime create notification: %v", err)
+	}
+	if err := repo.EnqueueTelegramNotification(ctx, tenant.ID, notification.ID, 1234, "Pago confirmado", time.Now().UTC()); err != nil {
+		t.Fatalf("runtime enqueue telegram: %v", err)
+	}
+	claims, err := repo.ClaimPendingTelegram(ctx, time.Now().UTC(), time.Minute, 10)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("runtime claim telegram = %d, %v", len(claims), err)
+	}
+	if err := repo.MarkTelegramSent(ctx, claims[0].ID, time.Now().UTC()); err != nil {
+		t.Fatalf("runtime mark telegram sent: %v", err)
+	}
+	if allowed, err := repo.ReserveNotificationRateSlot(ctx, fmt.Sprintf("runtime:%d", time.Now().UnixNano()), 1, time.Second, time.Now().UTC()); err != nil || !allowed {
+		t.Fatalf("runtime reserve notification slot = %t, %v", allowed, err)
+	}
+	if _, err := repo.NotificationSettings(ctx, tenant.ID); err != nil {
+		t.Fatalf("runtime notification settings: %v", err)
+	}
+	if err := repo.SaveDailySummaryHour(ctx, tenant.ID, 9); err != nil {
+		t.Fatalf("runtime save summary hour: %v", err)
+	}
+	if _, err := repo.DailySummaryStats(ctx, tenant.ID, time.Now().UTC().Add(-24*time.Hour), time.Now().UTC()); err != nil {
+		t.Fatalf("runtime daily summary stats: %v", err)
+	}
+	linkHash := sha256.Sum256([]byte("runtime-telegram-token"))
+	if err := repo.CreateTelegramLinkToken(ctx, ownerUser.ID, tenant.ID, linkHash, time.Now().UTC(), domain.TelegramLinkTokenTTL); err != nil {
+		t.Fatalf("runtime create telegram token: %v", err)
+	}
+	if _, found, err := repo.ConsumeTelegramLinkToken(ctx, linkHash, time.Now().UTC()); err != nil || !found {
+		t.Fatalf("runtime consume telegram token found=%t error=%v", found, err)
+	}
+	if err := repo.UpsertTelegramLink(ctx, ownerUser.ID, tenant.ID, 1234, time.Now().UTC()); err != nil {
+		t.Fatalf("runtime upsert telegram link: %v", err)
+	}
+	if _, found, err := repo.TelegramLinkByUser(ctx, ownerUser.ID); err != nil || !found {
+		t.Fatalf("runtime telegram link found=%t error=%v", found, err)
+	}
+	if err := repo.DeleteTelegramLink(ctx, ownerUser.ID); err != nil {
+		t.Fatalf("runtime delete telegram link: %v", err)
 	}
 
 	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)

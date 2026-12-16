@@ -1,0 +1,109 @@
+{{define "notificationsContent"}}
+<section class="card" aria-labelledby="notifications-title" data-notifications-sse="/notifications/events">
+  <h1 id="notifications-title">Notificaciones
+    <span class="badge" data-unread-count {{if eq .UnreadCount 0}}hidden{{end}}>{{.UnreadCount}}</span>
+  </h1>
+  <p class="hint" data-notifications-new hidden>Tienes notificaciones nuevas. Recarga la página para verlas.</p>
+
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+
+  {{if .Notifications}}
+  <form method="post" action="/notifications/read" class="inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="action" value="read_all">
+    <button type="submit" class="button-secondary">Marcar todas como leídas</button>
+  </form>
+  <ul class="notification-list">
+    {{range .Notifications}}
+    <li class="notification {{if not .Read}}notification--unread{{end}}">
+      <h2>{{.Title}}</h2>
+      <p>{{.Body}}</p>
+      <p class="hint">{{formatBogota .CreatedAt}}{{if .LinkPath}} · <a href="{{.LinkPath}}">Abrir</a>{{end}}</p>
+      {{if not .Read}}
+      <form method="post" action="/notifications/read" class="inline">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+        <input type="hidden" name="notification_id" value="{{.ID}}">
+        <button type="submit" class="button-secondary">Marcar como leída</button>
+      </form>
+      {{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="muted">Aún no tienes notificaciones.</p>
+  {{end}}
+</section>
+
+<section class="card" id="preferencias" aria-labelledby="preferences-title">
+  <h2 id="preferences-title">Qué quieres recibir</h2>
+  <p class="hint">Elige cada evento por canal. Los valores iniciales dependen de tu rol y puedes cambiarlos.</p>
+  <form method="post" action="/notifications/preferences">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    {{range .NotificationPreferences}}
+      {{$event := .Event}}
+      <fieldset class="field">
+        <legend>{{.Label}}</legend>
+        {{range .Channels}}
+        <label class="checkbox">
+          <input type="checkbox" name="pref_{{$event}}_{{.Channel}}" {{if .Enabled}}checked{{end}}>
+          {{.Label}}
+        </label>
+        {{end}}
+      </fieldset>
+    {{end}}
+    <button type="submit">Guardar preferencias</button>
+  </form>
+</section>
+
+<section class="card" id="telegram" aria-labelledby="telegram-title">
+  <h2 id="telegram-title">Telegram</h2>
+  {{if .TelegramLinked}}
+    <p>Tu Telegram está conectado. Recibirás aquí lo que tengas activado para Telegram.</p>
+    <form method="post" action="/notifications/telegram/disconnect">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <button type="submit" class="button-secondary">Desconectar Telegram</button>
+    </form>
+  {{else}}
+    <p>Recibe pagos y alertas en tu celular.</p>
+    <form method="post" action="/notifications/telegram/connect">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <button type="submit">Conectar Telegram</button>
+    </form>
+  {{end}}
+  {{if .TelegramConnectURL}}
+  <div class="field">
+    <label for="telegram_link">Enlace de conexión (válido 15 minutos, un solo uso)</label>
+    <div class="copy-row">
+      <input id="telegram_link" type="text" readonly value="{{.TelegramConnectURL}}">
+      <button type="button" class="button-secondary" data-copy="telegram_link">Copiar</button>
+      <span class="copy-status"></span>
+    </div>
+    <p><a href="{{.TelegramConnectURL}}" rel="noopener">Abrir Telegram</a></p>
+  </div>
+  {{end}}
+</section>
+
+{{if .Permissions.Allows "settings.manage"}}
+<section class="card" id="resumen" aria-labelledby="summary-title">
+  <h2 id="summary-title">Resumen diario</h2>
+  <form method="post" action="/notifications/settings">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="field">
+      <label for="daily_summary_hour">Hora del resumen diario (America/Bogota)</label>
+      <input id="daily_summary_hour" name="daily_summary_hour" type="number" min="0" max="23" required value="{{.DailySummaryHour}}">
+    </div>
+    <button type="submit">Guardar hora</button>
+  </form>
+</section>
+{{end}}
+
+<script src="/static/app.js" defer></script>
+<script src="/static/notifications.js" defer></script>
+{{end}}

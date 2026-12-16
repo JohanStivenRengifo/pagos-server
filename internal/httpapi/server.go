@@ -7,6 +7,7 @@ import (
 
 	personauth "pagos/internal/auth"
 	"pagos/internal/domain"
+	"pagos/internal/notify"
 	"pagos/internal/observability"
 	"pagos/internal/ui"
 )
@@ -111,17 +112,19 @@ const (
 )
 
 type Server struct {
-	store                APIStore
-	adminToken           string
-	verificationMinCents int64
-	verificationMaxCents int64
-	verificationWindow   time.Duration
-	metrics              *observability.MailMetrics
-	silentMetrics        SilentTenantMetricsSource
-	silentPolicy         domain.SilentTenantPolicy
-	now                  func() time.Time
-	mailer               domain.Mailer
-	auth                 *personauth.Service
+	store                 APIStore
+	adminToken            string
+	verificationMinCents  int64
+	verificationMaxCents  int64
+	verificationWindow    time.Duration
+	metrics               *observability.MailMetrics
+	silentMetrics         SilentTenantMetricsSource
+	silentPolicy          domain.SilentTenantPolicy
+	now                   func() time.Time
+	mailer                domain.Mailer
+	auth                  *personauth.Service
+	notifications         *notify.Service
+	telegramWebhookSecret string
 }
 
 func New(store APIStore, adminToken string, metrics ...*observability.MailMetrics) http.Handler {
@@ -157,6 +160,23 @@ func NewWithOperationalMetrics(store APIStore, adminToken string, minAmountCents
 
 func NewWithPersonAuth(store APIStore, adminToken string, mailer domain.Mailer, metrics ...*observability.MailMetrics) http.Handler {
 	return newServer(store, adminToken, 100, 9999, mailer, metrics...).routes()
+}
+
+// NewWithNotificationCenter wires the notification center, Telegram webhook
+// and daily-summary settings on top of the operational metrics server.
+func NewWithNotificationCenter(store APIStore, adminToken string, minAmountCents, maxAmountCents int64,
+	mailMetrics *observability.MailMetrics, silentMetrics SilentTenantMetricsSource, silentPolicy domain.SilentTenantPolicy,
+	mailer domain.Mailer, notifications *notify.Service, telegramWebhookSecret string, verificationWindow ...time.Duration,
+) http.Handler {
+	server := newServer(store, adminToken, minAmountCents, maxAmountCents, mailer, mailMetrics)
+	server.silentMetrics = silentMetrics
+	server.silentPolicy = silentPolicy
+	server.notifications = notifications
+	server.telegramWebhookSecret = telegramWebhookSecret
+	if len(verificationWindow) > 0 && verificationWindow[0] > 0 {
+		server.verificationWindow = verificationWindow[0]
+	}
+	return server.routes()
 }
 
 func newServer(store APIStore, adminToken string, minAmountCents, maxAmountCents int64, mailer domain.Mailer, metrics ...*observability.MailMetrics) *Server {
@@ -228,6 +248,15 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /team/accept", s.teamAcceptPage)
 	mux.HandleFunc("POST /team/accept", s.teamAcceptAction)
+	// Notification center, channel preferences and Telegram linking.
+	mux.HandleFunc("GET /notifications", s.notificationsPage)
+	mux.HandleFunc("GET /notifications/events", s.notificationsEvents)
+	mux.HandleFunc("POST /notifications/read", s.notificationsRead)
+	mux.HandleFunc("POST /notifications/preferences", s.notificationsPreferences)
+	mux.HandleFunc("POST /notifications/telegram/connect", s.telegramConnect)
+	mux.HandleFunc("POST /notifications/telegram/disconnect", s.telegramDisconnect)
+	mux.HandleFunc("POST /notifications/settings", s.notificationSettings)
+	mux.HandleFunc("POST /webhooks/telegram", s.telegramWebhook)
 	// Public payment pages (unauthenticated)
 	for _, base := range []string{"/p", "/pay", "/payment", "/public"} {
 		mux.HandleFunc("GET "+base+"/{token}", s.publicPaymentPage)

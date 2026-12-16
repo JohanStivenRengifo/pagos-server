@@ -73,6 +73,25 @@ type pageData struct {
 	NoIndex           bool
 	VerifierIntentID  string
 	ReviewIntents     []reviewIntentView
+
+	Notifications           []domain.Notification
+	UnreadCount             int
+	NotificationPreferences []notificationPreferenceView
+	TelegramLinked          bool
+	TelegramConnectURL      string
+	DailySummaryHour        int
+}
+
+type notificationPreferenceView struct {
+	Event    domain.NotificationEvent
+	Label    string
+	Channels []notificationChannelView
+}
+
+type notificationChannelView struct {
+	Channel domain.NotificationChannel
+	Label   string
+	Enabled bool
 }
 
 type onboardingStepView struct {

@@ -20,16 +20,17 @@ const (
 )
 
 type fakeRepository struct {
-	tenant      store.Tenant
-	ingested    []store.BankMessage
-	reviews     []store.ReviewMessage
-	audit       []domain.AuditEntry
-	gmailCode   string
-	gmailTenant string
-	ingestErr   error
-	reviewErr   error
-	tenantErr   error
-	gmailErr    error
+	tenant       store.Tenant
+	ingested     []store.BankMessage
+	reviews      []store.ReviewMessage
+	audit        []domain.AuditEntry
+	gmailCode    string
+	gmailTenant  string
+	ingestErr    error
+	ingestResult store.IngestResult
+	reviewErr    error
+	tenantErr    error
+	gmailErr     error
 }
 
 func (f *fakeRepository) TenantByID(context.Context, string) (store.Tenant, bool, error) {
@@ -38,7 +39,11 @@ func (f *fakeRepository) TenantByID(context.Context, string) (store.Tenant, bool
 
 func (f *fakeRepository) IngestBankMessage(_ context.Context, input store.BankMessage) (store.IngestResult, error) {
 	f.ingested = append(f.ingested, input)
-	return store.IngestResult{Status: "MATCHED"}, f.ingestErr
+	result := f.ingestResult
+	if result.Status == "" {
+		result.Status = "MATCHED"
+	}
+	return result, f.ingestErr
 }
 
 func (f *fakeRepository) RecordReview(_ context.Context, input store.ReviewMessage) error {
@@ -81,6 +86,47 @@ func TestServiceConfirmsOnlyFullyMatchingAuthenticatedMail(t *testing.T) {
 	payment := repo.ingested[0].Payment
 	if payment.AmountCents != 1200000 || payment.AccountSuffix != "1111" || payment.AccountKey != "3000000000" {
 		t.Fatalf("parsed payment = %+v", payment)
+	}
+}
+
+type fakePaymentNotifier struct {
+	events []domain.PaymentMatched
+	err    error
+}
+
+func (f *fakePaymentNotifier) NotifyPaymentMatched(_ context.Context, in domain.PaymentMatched) error {
+	f.events = append(f.events, in)
+	return f.err
+}
+
+func TestServiceNotifiesMatchedPaymentOnlyOnce(t *testing.T) {
+	fixture := phase0Fixture(t, a1Body)
+	repo := phase0Repository()
+	repo.ingestResult = store.IngestResult{Status: "LATE_MATCHED", PaymentIntentID: "intent-1"}
+	notifier := &fakePaymentNotifier{}
+	service := NewService(repo, fixture.LookupTXT)
+	service.SetPaymentNotifier(notifier)
+
+	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
+		t.Fatalf("Ingest() error = %v", err)
+	}
+	if len(notifier.events) != 1 {
+		t.Fatalf("notifications = %+v, want one", notifier.events)
+	}
+	event := notifier.events[0]
+	if event.PaymentIntentID != "intent-1" || event.TenantID != repo.tenant.ID || !event.Late || event.AmountCents != 1200000 {
+		t.Fatalf("notification = %+v", event)
+	}
+	if !event.PaidAt.Equal(repo.ingested[0].Payment.Date) {
+		t.Fatalf("notification paid_at = %v, want the bank transfer date %v", event.PaidAt, repo.ingested[0].Payment.Date)
+	}
+
+	repo.ingestResult = store.IngestResult{Status: "MATCHED", PaymentIntentID: "intent-1", Duplicate: true}
+	if err := service.Ingest(context.Background(), repo.tenant.ID, fixture.Raw); err != nil {
+		t.Fatalf("duplicate Ingest() error = %v", err)
+	}
+	if len(notifier.events) != 1 {
+		t.Fatalf("duplicate delivery notified again: %+v", notifier.events)
 	}
 }
 

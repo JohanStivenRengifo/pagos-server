@@ -15,6 +15,14 @@ type Config struct {
 	PollInterval time.Duration
 	TenantLimit  int
 	Now          func() time.Time
+	// Notifier is optional: when set, every open incident produces one
+	// idempotent "reconnect forwarding" notification per person.
+	Notifier SilentNotifier
+}
+
+// SilentNotifier receives open silent-tenant incidents.
+type SilentNotifier interface {
+	NotifySilentTenant(ctx context.Context, tenantID string, incidentNumber int64, reason domain.SilentTenantReason) error
 }
 
 func DefaultConfig() Config {
@@ -87,8 +95,15 @@ func (d *Detector) RunOnce(ctx context.Context) error {
 				cycleErrors = append(cycleErrors, err)
 				return errors.Join(cycleErrors...)
 			}
-			if _, err := d.repo.EvaluateSilentTenant(ctx, tenantID, d.config.Policy, d.config.Now()); err != nil {
+			evaluation, err := d.repo.EvaluateSilentTenant(ctx, tenantID, d.config.Policy, d.config.Now())
+			if err != nil {
 				cycleErrors = append(cycleErrors, fmt.Errorf("evaluate silent tenant %s: %w", tenantID, err))
+				continue
+			}
+			if evaluation.Silent && d.config.Notifier != nil {
+				if err := d.config.Notifier.NotifySilentTenant(ctx, tenantID, evaluation.IncidentNumber, evaluation.Reason); err != nil {
+					cycleErrors = append(cycleErrors, fmt.Errorf("notify silent tenant %s: %w", tenantID, err))
+				}
 			}
 		}
 		if len(tenantIDs) < d.config.TenantLimit {

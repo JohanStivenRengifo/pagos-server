@@ -123,13 +123,24 @@ GRANT SELECT, INSERT, UPDATE ON
     mail_outbox,
     onboarding_wizard,
     tenant_branding,
-    team_invitations
+    team_invitations,
+    notification_preferences,
+    notifications,
+    telegram_links,
+    telegram_link_tokens,
+    telegram_outbox,
+    notification_rate_windows,
+    tenant_notification_settings
 TO pagos_runtime;
 
 -- Revoking team access deletes the membership row; DELETE is needed only here.
 GRANT DELETE ON memberships TO pagos_runtime;
 -- Saving onboarding without a logo deletes the previous branding row.
 GRANT DELETE ON tenant_branding TO pagos_runtime;
+-- Moving a chat to another person or disconnecting Telegram deletes the link.
+GRANT DELETE ON telegram_links TO pagos_runtime;
+-- A new Telegram link token replaces the person's previous unused tokens.
+GRANT DELETE ON telegram_link_tokens TO pagos_runtime;
 
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
@@ -218,6 +229,11 @@ automáticamente; exporta las variables en el supervisor o servicio systemd.
 | `RAW_MAIL_KEY_VERSION` | `v1` | 1–64 letras, dígitos, guiones o guiones bajos |
 | `RAW_MAIL_PREVIOUS_KEYS` | `{}` | JSON versión → clave anterior en base64 de 32 bytes |
 | `RETENTION_POLL_INTERVAL` | `1h` | Positivo |
+| `TELEGRAM_BOT_TOKEN` | Vacío | Si se define, exige `TELEGRAM_WEBHOOK_SECRET`; sin token el canal Telegram queda apagado |
+| `TELEGRAM_BOT_USERNAME` | Vacío | Sin `@`; habilita el deep link "Conectar Telegram" |
+| `TELEGRAM_WEBHOOK_SECRET` | Vacío | Se compara en tiempo constante contra `X-Telegram-Bot-Api-Secret-Token` |
+| `TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Solo se cambia para pruebas con un servidor falso |
+| `PANEL_BASE_URL` | Vacío | Origen absoluto del panel (`https://panel.tudominio.co`) para los enlaces en Telegram y correo; vacío deja los mensajes sin enlace |
 
 Valores fijos que no se configuran por entorno:
 
@@ -232,6 +248,38 @@ Entrega `RAW_MAIL_KEY`, `ADMIN_TOKEN`, API keys y secretos HMAC desde un gestor 
 secretos. No los registres en logs ni los incluyas en tickets. Conserva las
 versiones anteriores de cifrado hasta que todo el ciphertext pendiente se haya
 rotado; los backups deben aplicar la misma retención que la base activa.
+
+## Bot de Telegram y notificaciones
+
+1. Crea el bot con **@BotFather** (`/newbot`), elige el nombre visible y guarda el
+   token solo en el gestor de secretos. El token va en `TELEGRAM_BOT_TOKEN`; el
+   usuario del bot (sin `@`) en `TELEGRAM_BOT_USERNAME`.
+2. Genera un secreto aleatorio de al menos 32 bytes para
+   `TELEGRAM_WEBHOOK_SECRET`. Telegram lo reenvía en
+   `X-Telegram-Bot-Api-Secret-Token`; el servidor lo compara en tiempo constante y
+   rechaza con `401` antes de procesar el update.
+3. Registra el webhook apuntando al panel:
+
+   ```sh
+   curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
+     -H "Content-Type: application/json" \
+     -d '{"url":"https://panel.tudominio.co/webhooks/telegram","secret_token":"<TELEGRAM_WEBHOOK_SECRET>","allowed_updates":["message"]}'
+   ```
+
+4. Rotación: revoca el token en BotFather (`/revoke`), actualiza
+   `TELEGRAM_BOT_TOKEN`, vuelve a ejecutar `setWebhook` con el nuevo token y el
+   mismo secreto, y reinicia el servicio. Cambiar el secreto exige ambos lados a la
+   vez; mientras no coincidan, Telegram recibe `401` y reintenta.
+5. Límites: el worker respeta unos 30 mensajes por segundo globales y 1 por chat,
+   con ventanas fijas persistidas en `notification_rate_windows`. Un `429` de
+   Telegram respeta `retry_after` y los errores permanentes van a
+   `DEAD_LETTER`.
+6. Vinculación: el panel genera un token de un solo uso, válido 15 minutos y
+   guardado solo como hash SHA-256. El bot lo consume con `/start <token>` y
+   asocia el `chat_id` a la persona.
+7. Resumen diario: un worker revisa cada minuto; si la hora configurada del
+   negocio (America/Bogota) ya pasó, envía el resumen una vez por fecha. La
+   deduplicación vive en `notifications (evento, persona, canal, dedupe_key)`.
 
 ## Configuración por tenant
 
