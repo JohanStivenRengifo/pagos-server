@@ -20,13 +20,11 @@ type Repository interface {
 	EnsureNotificationPreferences(ctx context.Context, tenantID, userID string, defaults []domain.NotificationPreference) error
 	ListNotificationPreferences(ctx context.Context, tenantID, userID string) ([]domain.NotificationPreference, error)
 	SaveNotificationPreferences(ctx context.Context, tenantID, userID string, prefs []domain.NotificationPreference) error
-	CreateNotification(ctx context.Context, n domain.Notification) (domain.Notification, bool, error)
+	CreateNotificationWithDelivery(ctx context.Context, n domain.Notification, delivery *domain.NotificationDelivery) (domain.Notification, bool, error)
 	ListPanelNotifications(ctx context.Context, tenantID, userID string, limit int) ([]domain.Notification, error)
 	UnreadPanelNotificationCount(ctx context.Context, tenantID, userID string) (int, error)
 	MarkNotificationRead(ctx context.Context, tenantID, userID, notificationID string, now time.Time) error
 	MarkAllNotificationsRead(ctx context.Context, tenantID, userID string, now time.Time) error
-	EnqueueTelegramNotification(ctx context.Context, tenantID, notificationID string, chatID int64, body string, now time.Time) error
-	EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (domain.MailOutboxMessage, error)
 
 	CreateTelegramLinkToken(ctx context.Context, userID, tenantID string, tokenHash [32]byte, now time.Time, ttl time.Duration) error
 	ConsumeTelegramLinkToken(ctx context.Context, tokenHash [32]byte, now time.Time) (domain.TelegramLinkToken, bool, error)
@@ -35,7 +33,6 @@ type Repository interface {
 	TelegramLinkByChat(ctx context.Context, chatID int64) (domain.TelegramLink, bool, error)
 	DeleteTelegramLink(ctx context.Context, userID string) error
 
-	GetPaymentIntent(ctx context.Context, tenantID, id string) (domain.PaymentIntent, bool, error)
 	PendingCobrosToday(ctx context.Context, tenantID string, dayStart, dayEnd time.Time) (int, int64, error)
 	DailySummaryStats(ctx context.Context, tenantID string, dayStart, dayEnd time.Time) (domain.DailySummary, error)
 	NotificationSettings(ctx context.Context, tenantID string) (domain.NotificationSettings, error)
@@ -128,17 +125,8 @@ func (s *Service) Notify(ctx context.Context, in NotifyInput) (int, error) {
 					continue
 				}
 			}
-			stored, isNew, err := s.repo.CreateNotification(ctx, domain.Notification{
-				TenantID: in.TenantID, UserID: recipient.UserID, Event: in.Event, Channel: channel,
-				DedupeKey: in.DedupeKey, Title: in.Title, Body: in.Body, LinkPath: in.LinkPath, CreatedAt: s.now(),
-			})
-			if err != nil {
-				return created, err
-			}
-			if !isNew {
-				continue
-			}
-			created++
+			isNew := false
+			delivery := (*domain.NotificationDelivery)(nil)
 			switch channel {
 			case domain.NotificationChannelTelegram:
 				body := in.TelegramBody
@@ -146,9 +134,7 @@ func (s *Service) Notify(ctx context.Context, in NotifyInput) (int, error) {
 					body = in.Body
 				}
 				body = withLink(body, s.panelLink(in.LinkPath), domain.TelegramMessageLimit)
-				if err := s.repo.EnqueueTelegramNotification(ctx, in.TenantID, stored.ID, link.ChatID, body, s.now()); err != nil {
-					return created, err
-				}
+				delivery = &domain.NotificationDelivery{Telegram: &domain.TelegramDelivery{ChatID: link.ChatID, Body: body}}
 			case domain.NotificationChannelEmail:
 				subject := in.EmailSubject
 				if strings.TrimSpace(subject) == "" {
@@ -159,13 +145,22 @@ func (s *Service) Notify(ctx context.Context, in NotifyInput) (int, error) {
 					body = in.Body
 				}
 				body = withLink(body, s.panelLink(in.LinkPath), 0)
-				if _, err := s.repo.EnqueueMail(ctx, domain.MailOutboxMessage{
+				delivery = &domain.NotificationDelivery{Mail: &domain.MailOutboxMessage{
 					TenantID: in.TenantID, ToEmail: recipient.Email, Subject: subject, BodyText: body,
-					DedupeKey: "notification:" + stored.ID,
-				}); err != nil {
-					return created, err
-				}
+				}}
 			}
+			var err error
+			_, isNew, err = s.repo.CreateNotificationWithDelivery(ctx, domain.Notification{
+				TenantID: in.TenantID, UserID: recipient.UserID, Event: in.Event, Channel: channel,
+				DedupeKey: in.DedupeKey, Title: in.Title, Body: in.Body, LinkPath: in.LinkPath, CreatedAt: s.now(),
+			}, delivery)
+			if err != nil {
+				return created, err
+			}
+			if !isNew {
+				continue
+			}
+			created++
 		}
 	}
 	return created, nil

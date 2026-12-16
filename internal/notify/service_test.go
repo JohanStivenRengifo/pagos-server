@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ type fakeRepo struct {
 	pendingTotal   int64
 	ensureCalls    int
 	mailErr        error
+	telegramErr    error
 }
 
 func newFakeRepo() *fakeRepo {
@@ -80,28 +82,30 @@ func (f *fakeRepo) ListNotificationPreferences(context.Context, string, string) 
 	return f.prefs, nil
 }
 
-func (f *fakeRepo) CreateNotification(_ context.Context, n domain.Notification) (domain.Notification, bool, error) {
+func (f *fakeRepo) CreateNotificationWithDelivery(_ context.Context, n domain.Notification, delivery *domain.NotificationDelivery) (domain.Notification, bool, error) {
 	key := n.UserID + "|" + string(n.Event) + "|" + string(n.Channel) + "|" + n.DedupeKey
 	if existing, ok := f.notifications[key]; ok {
 		return existing, false, nil
 	}
+	// Mirror the store's atomicity: a failed enqueue stores nothing.
+	if delivery != nil {
+		if delivery.Telegram != nil {
+			if f.telegramErr != nil {
+				return domain.Notification{}, false, f.telegramErr
+			}
+			f.telegramQueued++
+			f.telegramBodies = append(f.telegramBodies, delivery.Telegram.Body)
+		}
+		if delivery.Mail != nil {
+			if f.mailErr != nil {
+				return domain.Notification{}, false, f.mailErr
+			}
+			f.mails = append(f.mails, *delivery.Mail)
+		}
+	}
 	n.ID = "notification-" + key
 	f.notifications[key] = n
 	return n, true, nil
-}
-
-func (f *fakeRepo) EnqueueTelegramNotification(_ context.Context, _ string, _ string, chatID int64, body string, _ time.Time) error {
-	f.telegramQueued++
-	f.telegramBodies = append(f.telegramBodies, body)
-	return nil
-}
-
-func (f *fakeRepo) EnqueueMail(_ context.Context, msg domain.MailOutboxMessage) (domain.MailOutboxMessage, error) {
-	if f.mailErr != nil {
-		return domain.MailOutboxMessage{}, f.mailErr
-	}
-	f.mails = append(f.mails, msg)
-	return msg, nil
 }
 
 func (f *fakeRepo) TelegramLinkByUser(_ context.Context, userID string) (domain.TelegramLink, bool, error) {
@@ -359,6 +363,26 @@ func TestForwardingBrokenNotifiesEveryChannelWithOnboardingStepFour(t *testing.T
 	}
 	if len(repo.mails) != 1 {
 		t.Fatalf("replayed incident sent %d mails", len(repo.mails))
+	}
+}
+
+func TestNotifyFailsWhenDeliveryCannotBeQueued(t *testing.T) {
+	repo := newFakeRepo()
+	repo.recipients = []domain.NotificationRecipient{{UserID: "user-1", Role: domain.RoleOwner}}
+	repo.telegramLinks["user:user-1"] = domain.TelegramLink{UserID: "user-1", ChatID: 55}
+	repo.telegramErr = errors.New("telegram outbox down")
+	service := NewService(repo, &fakeSender{}, Config{})
+	_, err := service.Notify(context.Background(), NotifyInput{
+		TenantID: "tenant-1", Event: domain.NotificationEventPaymentConfirmed,
+		DedupeKey: "payment:1", Title: "Pago", Body: "Pago confirmado",
+	})
+	if err == nil {
+		t.Fatal("Notify() hid a failed delivery enqueue")
+	}
+	for _, n := range repo.notifications {
+		if n.Channel == domain.NotificationChannelTelegram {
+			t.Fatalf("telegram notification was stored without its outbox row: %+v", n)
+		}
 	}
 }
 

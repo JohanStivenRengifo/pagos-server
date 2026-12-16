@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"pagos/internal/domain"
 )
 
@@ -319,6 +320,98 @@ func TestTelegramOutboxRetriesAfterTransientFailure(t *testing.T) {
 	}
 	if dead, _ := repo.ClaimPendingTelegram(ctx, now.Add(time.Hour), time.Minute, 10); len(dead) != 0 {
 		t.Fatalf("dead-lettered row claimed again: %+v", dead)
+	}
+}
+
+func TestCreateNotificationWithDeliveryIsAtomic(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createWebhookTestTenant(t, repo, "atomic@example.com")
+	user := notificationTestUser(t, repo, tenant.ID, "atomic-user@example.com", domain.RoleOwner)
+	now := time.Now().UTC()
+	input := domain.Notification{
+		TenantID: tenant.ID, UserID: user.ID, Event: domain.NotificationEventPaymentConfirmed,
+		Channel: domain.NotificationChannelTelegram, DedupeKey: "atomic", Title: "Pago", Body: "Pago confirmado", CreatedAt: now,
+	}
+	// The Telegram row violates its CHECK (empty body), so the whole write must
+	// roll back: a notification may never outlive a failed delivery enqueue.
+	if _, _, err := repo.CreateNotificationWithDelivery(ctx, input, &domain.NotificationDelivery{
+		Telegram: &domain.TelegramDelivery{ChatID: 5, Body: ""},
+	}); err == nil {
+		t.Fatal("CreateNotificationWithDelivery() accepted an empty Telegram body")
+	}
+	if _, created, err := repo.CreateNotificationWithDelivery(ctx, input, &domain.NotificationDelivery{
+		Telegram: &domain.TelegramDelivery{ChatID: 5, Body: "Pago confirmado"},
+	}); err != nil || !created {
+		t.Fatalf("retry after rollback created=%t error=%v, want a fresh insert", created, err)
+	}
+	if claims, err := repo.ClaimPendingTelegram(ctx, now, time.Minute, 10); err != nil || len(claims) != 1 || claims[0].ChatID != 5 {
+		t.Fatalf("telegram claims = %+v, %v", claims, err)
+	}
+
+	// Same guarantee for the mail leg.
+	mailInput := input
+	mailInput.Channel = domain.NotificationChannelEmail
+	mailInput.DedupeKey = "atomic-mail"
+	if _, _, err := repo.CreateNotificationWithDelivery(ctx, mailInput, &domain.NotificationDelivery{
+		Mail: &domain.MailOutboxMessage{TenantID: tenant.ID, ToEmail: "owner@example.com", Subject: ""},
+	}); err == nil {
+		t.Fatal("CreateNotificationWithDelivery() accepted mail without a subject")
+	}
+	stored, created, err := repo.CreateNotificationWithDelivery(ctx, mailInput, &domain.NotificationDelivery{
+		Mail: &domain.MailOutboxMessage{TenantID: tenant.ID, ToEmail: "owner@example.com", Subject: "Pago confirmado", BodyText: "Pago confirmado"},
+	})
+	if err != nil || !created {
+		t.Fatalf("mail retry created=%t error=%v", created, err)
+	}
+	if stored.ID == "" {
+		t.Fatal("mail notification has no id")
+	}
+}
+
+func TestMarkIntentReviewEnqueuesOneNotificationEvent(t *testing.T) {
+	repo := newTestStore(t)
+	ctx := context.Background()
+	tenant := createWebhookTestTenant(t, repo, "review-event@example.com")
+	intent, err := repo.CreatePaymentIntent(ctx, tenant.ID, "review-event", 12345, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for i := 0; i < 2; i++ {
+		if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+			_, err := markIntentReviewTx(ctx, tx, tenant.ID, intent.ID, "RISK_THRESHOLD", map[string]any{"score": 90})
+			return err
+		}); err != nil {
+			t.Fatalf("markIntentReviewTx() run %d error = %v", i, err)
+		}
+	}
+	claimAt := time.Now().UTC().Add(time.Minute)
+	events, err := repo.ClaimPendingNotificationEvents(ctx, claimAt, time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimPendingNotificationEvents() error = %v", err)
+	}
+	var found []domain.NotificationEventRecord
+	for _, event := range events {
+		if event.TenantID == tenant.ID {
+			found = append(found, event)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("review events = %+v, want exactly one despite two marks", found)
+	}
+	event := found[0]
+	if event.Event != domain.NotificationEventReviewRequired || event.DedupeKey != "payment_intent:"+intent.ID+":review_required" || event.LinkPath != "/review" {
+		t.Fatalf("review event = %+v", event)
+	}
+	if again, _ := repo.ClaimPendingNotificationEvents(ctx, claimAt, time.Minute, 10); len(again) != 0 {
+		t.Fatalf("leased event claimed twice: %+v", again)
+	}
+	if err := repo.MarkNotificationEventProcessed(ctx, event.ID, now); err != nil {
+		t.Fatalf("MarkNotificationEventProcessed() error = %v", err)
+	}
+	if again, _ := repo.ClaimPendingNotificationEvents(ctx, claimAt.Add(time.Hour), time.Minute, 10); len(again) != 0 {
+		t.Fatalf("processed event claimed again: %+v", again)
 	}
 }
 

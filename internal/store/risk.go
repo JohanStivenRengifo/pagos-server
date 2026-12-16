@@ -233,7 +233,15 @@ func markIntentReviewTx(ctx context.Context, tx pgx.Tx, tenantID, intentID, reas
 		TenantID: tenantID, Type: domain.WebhookEventPaymentIntentReviewRequired,
 		DedupeKey: "payment_intent:" + intentID + ":review_required", PaymentIntentID: intentID, Payload: rawPayload,
 	})
-	return true, err
+	if err != nil {
+		return true, err
+	}
+	// The notification worker fans this out after the transaction commits.
+	return true, enqueueNotificationEventTx(ctx, tx, tenantID, domain.NotificationEventReviewRequired,
+		"payment_intent:"+intentID+":review_required",
+		"Cobro requiere revisión",
+		"Un cobro entró a la bandeja de revisión. Ábrela para confirmarlo o rechazarlo.",
+		"/review")
 }
 
 func suggestAmountReconciliation(ctx context.Context, tx pgx.Tx, tenantID string, intent domain.PaymentIntent, request domain.VerificationRequest, policy domain.VerificationPolicy) (*domain.ReconciliationSuggestion, error) {

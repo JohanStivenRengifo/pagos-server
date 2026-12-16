@@ -26,6 +26,16 @@ func (s *Store) withMailSystemTx(ctx context.Context, fn func(pgx.Tx) error) err
 }
 
 func (s *Store) EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (domain.MailOutboxMessage, error) {
+	var out domain.MailOutboxMessage
+	err := s.withMailSystemTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		out, err = insertMailOutboxTx(ctx, tx, msg)
+		return err
+	})
+	return out, err
+}
+
+func insertMailOutboxTx(ctx context.Context, tx pgx.Tx, msg domain.MailOutboxMessage) (domain.MailOutboxMessage, error) {
 	to := strings.ToLower(strings.TrimSpace(msg.ToEmail))
 	subject := strings.TrimSpace(msg.Subject)
 	if to == "" || subject == "" || strings.TrimSpace(msg.BodyText) == "" {
@@ -48,14 +58,12 @@ func (s *Store) EnqueueMail(ctx context.Context, msg domain.MailOutboxMessage) (
 		tenantArg = strings.TrimSpace(msg.TenantID)
 	}
 	var out domain.MailOutboxMessage
-	err := s.withMailSystemTx(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			INSERT INTO mail_outbox (tenant_id, to_email, subject, body_text, body_html, status, attempts, max_attempts, next_attempt_at, dedupe_key)
-			VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9)
-			RETURNING id, COALESCE(tenant_id::text,''), to_email, subject, body_text, body_html, status, attempts, max_attempts, next_attempt_at, last_attempt_at, last_error, created_at, sent_at, dedupe_key`,
-			tenantArg, to, subject, msg.BodyText, msg.BodyHTML, string(status), maxAttempts, next.UTC(), msg.DedupeKey,
-		).Scan(&out.ID, &out.TenantID, &out.ToEmail, &out.Subject, &out.BodyText, &out.BodyHTML, &out.Status, &out.Attempts, &out.MaxAttempts, &out.NextAttemptAt, &out.LastAttemptAt, &out.LastError, &out.CreatedAt, &out.SentAt, &out.DedupeKey)
-	})
+	err := tx.QueryRow(ctx, `
+		INSERT INTO mail_outbox (tenant_id, to_email, subject, body_text, body_html, status, attempts, max_attempts, next_attempt_at, dedupe_key)
+		VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9)
+		RETURNING id, COALESCE(tenant_id::text,''), to_email, subject, body_text, body_html, status, attempts, max_attempts, next_attempt_at, last_attempt_at, last_error, created_at, sent_at, dedupe_key`,
+		tenantArg, to, subject, msg.BodyText, msg.BodyHTML, string(status), maxAttempts, next.UTC(), msg.DedupeKey,
+	).Scan(&out.ID, &out.TenantID, &out.ToEmail, &out.Subject, &out.BodyText, &out.BodyHTML, &out.Status, &out.Attempts, &out.MaxAttempts, &out.NextAttemptAt, &out.LastAttemptAt, &out.LastError, &out.CreatedAt, &out.SentAt, &out.DedupeKey)
 	return out, err
 }
 

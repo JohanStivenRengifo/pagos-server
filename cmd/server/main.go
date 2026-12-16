@@ -57,7 +57,7 @@ func run(ctx context.Context, cfg config.Config) error {
 	}
 	defer repo.Close()
 
-	errCh := make(chan error, 8)
+	errCh := make(chan error, 9)
 	telegramClient := notify.NewTelegramClient(notify.TelegramConfig{
 		BaseURL: cfg.TelegramAPIBaseURL,
 		Token:   cfg.TelegramBotToken,
@@ -197,6 +197,26 @@ func run(ctx context.Context, cfg config.Config) error {
 		}
 	}()
 
+	eventWorker, err := notify.NewEventWorker(repo, notificationService, notify.DefaultEventWorkerConfig())
+	if err != nil {
+		cancelSummary()
+		return err
+	}
+	eventCtx, cancelEvents := context.WithCancel(ctx)
+	eventDone := make(chan struct{})
+	defer func() {
+		cancelEvents()
+		if err := waitForWorker(eventDone, 5*time.Second); err != nil {
+			log.Printf("notification event worker did not stop gracefully: %v", err)
+		}
+	}()
+	go func() {
+		defer close(eventDone)
+		if err := eventWorker.Run(eventCtx); err != nil && !errors.Is(err, context.Canceled) {
+			errCh <- err
+		}
+	}()
+
 	var telegramWorker *notify.Worker
 	if cfg.TelegramBotToken != "" {
 		telegramWorker, err = notify.NewWorker(repo, telegramClient, notify.DefaultWorkerConfig())
@@ -246,6 +266,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		cancelRetention()
 		cancelMail()
 		cancelSummary()
+		cancelEvents()
 		cancelTelegram()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return ctx.Err()
@@ -255,6 +276,7 @@ func run(ctx context.Context, cfg config.Config) error {
 		cancelRetention()
 		cancelMail()
 		cancelSummary()
+		cancelEvents()
 		cancelTelegram()
 		shutdown(context.Background(), httpServer, smtpServer)
 		return err

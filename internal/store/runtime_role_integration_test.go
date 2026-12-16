@@ -165,7 +165,7 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT USAGE ON SCHEMA `+quotedSchema+` TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens, `+quotedSchema+`.otp_challenges, `+quotedSchema+`.person_sessions, `+quotedSchema+`.mail_outbox, `+quotedSchema+`.onboarding_wizard, `+quotedSchema+`.tenant_branding, `+quotedSchema+`.team_invitations, `+quotedSchema+`.notification_preferences, `+quotedSchema+`.notifications, `+quotedSchema+`.telegram_links, `+quotedSchema+`.telegram_link_tokens, `+quotedSchema+`.telegram_outbox, `+quotedSchema+`.notification_rate_windows, `+quotedSchema+`.tenant_notification_settings TO `+quotedRuntime); err != nil {
+	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens, `+quotedSchema+`.otp_challenges, `+quotedSchema+`.person_sessions, `+quotedSchema+`.mail_outbox, `+quotedSchema+`.onboarding_wizard, `+quotedSchema+`.tenant_branding, `+quotedSchema+`.team_invitations, `+quotedSchema+`.notification_preferences, `+quotedSchema+`.notifications, `+quotedSchema+`.telegram_links, `+quotedSchema+`.telegram_link_tokens, `+quotedSchema+`.telegram_outbox, `+quotedSchema+`.notification_rate_windows, `+quotedSchema+`.tenant_notification_settings, `+quotedSchema+`.notification_events TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.memberships TO `+quotedRuntime); err != nil {
@@ -311,6 +311,12 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if err := repo.EnqueueTelegramNotification(ctx, tenant.ID, notification.ID, 1234, "Pago confirmado", time.Now().UTC()); err != nil {
 		t.Fatalf("runtime enqueue telegram: %v", err)
 	}
+	if _, _, err := repo.CreateNotificationWithDelivery(ctx, domain.Notification{
+		TenantID: tenant.ID, UserID: ownerUser.ID, Event: domain.NotificationEventDailySummary,
+		Channel: domain.NotificationChannelEmail, DedupeKey: "runtime-atomic", Title: "Resumen", Body: "Resumen diario", CreatedAt: time.Now().UTC(),
+	}, &domain.NotificationDelivery{Mail: &domain.MailOutboxMessage{TenantID: tenant.ID, ToEmail: "owner@example.com", Subject: "Resumen", BodyText: "Resumen diario"}}); err != nil {
+		t.Fatalf("runtime create notification with mail delivery: %v", err)
+	}
 	claims, err := repo.ClaimPendingTelegram(ctx, time.Now().UTC(), time.Minute, 10)
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("runtime claim telegram = %d, %v", len(claims), err)
@@ -345,6 +351,19 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	}
 	if err := repo.DeleteTelegramLink(ctx, ownerUser.ID); err != nil {
 		t.Fatalf("runtime delete telegram link: %v", err)
+	}
+	if err := repo.withTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
+		return enqueueNotificationEventTx(ctx, tx, tenant.ID, domain.NotificationEventReviewRequired,
+			"runtime-review", "Cobro requiere revisión", "Un cobro entró a la bandeja de revisión.", "/review")
+	}); err != nil {
+		t.Fatalf("runtime enqueue notification event: %v", err)
+	}
+	events, err := repo.ClaimPendingNotificationEvents(ctx, time.Now().UTC().Add(time.Minute), time.Minute, 10)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("runtime claim notification events = %d, %v", len(events), err)
+	}
+	if err := repo.MarkNotificationEventProcessed(ctx, events[0].ID, time.Now().UTC()); err != nil {
+		t.Fatalf("runtime mark notification event processed: %v", err)
 	}
 
 	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)

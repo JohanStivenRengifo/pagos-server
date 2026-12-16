@@ -52,6 +52,13 @@ func validNotification(n domain.Notification) error {
 // CreateNotification inserts one notification idempotently. The bool reports
 // whether this call created it; a retry sees false and delivers nothing twice.
 func (s *Store) CreateNotification(ctx context.Context, n domain.Notification) (domain.Notification, bool, error) {
+	return s.CreateNotificationWithDelivery(ctx, n, nil)
+}
+
+// CreateNotificationWithDelivery writes the notification and its durable
+// Telegram/mail outbox row in one transaction, so a failed enqueue rolls the
+// notification back instead of leaving an undeliverable row behind.
+func (s *Store) CreateNotificationWithDelivery(ctx context.Context, n domain.Notification, delivery *domain.NotificationDelivery) (domain.Notification, bool, error) {
 	if err := validNotification(n); err != nil {
 		return domain.Notification{}, false, err
 	}
@@ -62,31 +69,137 @@ func (s *Store) CreateNotification(ctx context.Context, n domain.Notification) (
 	created := false
 	err := s.withTenantTx(ctx, n.TenantID, func(tx pgx.Tx) error {
 		var err error
-		out, err = scanNotification(tx.QueryRow(ctx, `
-			INSERT INTO notifications (tenant_id, user_id, event, channel, dedupe_key, title, body, link_path, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-			ON CONFLICT (tenant_id, user_id, event, channel, dedupe_key) DO NOTHING
-			RETURNING `+notificationColumns,
-			n.TenantID, n.UserID, string(n.Event), string(n.Channel), n.DedupeKey, n.Title, n.Body, n.LinkPath, n.CreatedAt,
-		))
-		if errors.Is(err, pgx.ErrNoRows) {
-			out, err = scanNotification(tx.QueryRow(ctx, `
-				SELECT `+notificationColumns+` FROM notifications
-				WHERE tenant_id=$1 AND user_id=$2 AND event=$3 AND channel=$4 AND dedupe_key=$5`,
-				n.TenantID, n.UserID, string(n.Event), string(n.Channel), n.DedupeKey,
-			))
+		out, created, err = createNotificationTx(ctx, tx, n)
+		if err != nil || !created || delivery == nil {
 			return err
 		}
-		if err != nil {
-			return err
+		if delivery.Telegram != nil {
+			if err := insertTelegramOutboxTx(ctx, tx, n.TenantID, out.ID, delivery.Telegram.ChatID, delivery.Telegram.Body, n.CreatedAt); err != nil {
+				return err
+			}
 		}
-		created = true
+		if delivery.Mail != nil {
+			mail := *delivery.Mail
+			if strings.TrimSpace(mail.TenantID) == "" {
+				mail.TenantID = n.TenantID
+			}
+			if strings.TrimSpace(mail.DedupeKey) == "" {
+				mail.DedupeKey = "notification:" + out.ID
+			}
+			if _, err := insertMailOutboxTx(ctx, tx, mail); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return domain.Notification{}, false, err
 	}
 	return out, created, nil
+}
+
+func createNotificationTx(ctx context.Context, tx pgx.Tx, n domain.Notification) (domain.Notification, bool, error) {
+	var out domain.Notification
+	out, err := scanNotification(tx.QueryRow(ctx, `
+		INSERT INTO notifications (tenant_id, user_id, event, channel, dedupe_key, title, body, link_path, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT (tenant_id, user_id, event, channel, dedupe_key) DO NOTHING
+		RETURNING `+notificationColumns,
+		n.TenantID, n.UserID, string(n.Event), string(n.Channel), n.DedupeKey, n.Title, n.Body, n.LinkPath, n.CreatedAt,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		out, err = scanNotification(tx.QueryRow(ctx, `
+			SELECT `+notificationColumns+` FROM notifications
+			WHERE tenant_id=$1 AND user_id=$2 AND event=$3 AND channel=$4 AND dedupe_key=$5`,
+			n.TenantID, n.UserID, string(n.Event), string(n.Channel), n.DedupeKey,
+		))
+		return out, false, err
+	}
+	if err != nil {
+		return domain.Notification{}, false, err
+	}
+	return out, true, nil
+}
+
+// enqueueNotificationEventTx records an event for the notification worker in
+// the caller's transaction. Retries of the business operation insert nothing
+// twice because (tenant, event, dedupe key) is unique.
+func enqueueNotificationEventTx(ctx context.Context, tx pgx.Tx, tenantID string, event domain.NotificationEvent,
+	dedupeKey, title, body, linkPath string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO notification_events (tenant_id, event, dedupe_key, title, body, link_path)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (tenant_id, event, dedupe_key) DO NOTHING`,
+		tenantID, string(event), dedupeKey, title, body, linkPath)
+	return err
+}
+
+// ClaimPendingNotificationEvents leases queued events to one worker.
+func (s *Store) ClaimPendingNotificationEvents(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]domain.NotificationEventRecord, error) {
+	if lease <= 0 {
+		lease = time.Minute
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	out := make([]domain.NotificationEventRecord, 0)
+	err := s.withNotificationSystemTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			WITH candidates AS (
+				SELECT id FROM notification_events
+				WHERE processed_at IS NULL AND next_attempt_at <= $1
+				  AND (lease_until IS NULL OR lease_until < $1)
+				ORDER BY next_attempt_at, id
+				FOR UPDATE SKIP LOCKED
+				LIMIT $2
+			)
+			UPDATE notification_events e
+			SET attempts = e.attempts + 1, lease_until = $1 + make_interval(secs => $3)
+			FROM candidates c
+			WHERE e.id = c.id
+			RETURNING `+prefixedNotificationEventColumns,
+			now.UTC(), limit, lease.Seconds())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var record domain.NotificationEventRecord
+			var event string
+			if err := rows.Scan(&record.ID, &record.TenantID, &event, &record.DedupeKey, &record.Title, &record.Body,
+				&record.LinkPath, &record.TelegramBody, &record.EmailSubject, &record.Attempts, &record.NextAttemptAt, &record.CreatedAt); err != nil {
+				return err
+			}
+			record.Event = domain.NotificationEvent(event)
+			out = append(out, record)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+const prefixedNotificationEventColumns = `e.id::text, e.tenant_id::text, e.event, e.dedupe_key, e.title, e.body, e.link_path, e.telegram_body, e.email_subject, e.attempts, e.next_attempt_at, e.created_at`
+
+func (s *Store) MarkNotificationEventProcessed(ctx context.Context, id string, now time.Time) error {
+	return s.withNotificationSystemTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE notification_events SET processed_at=$2, lease_until=NULL, last_error='' WHERE id=$1`, id, now.UTC())
+		return err
+	})
+}
+
+// MarkNotificationEventFailed retries with backoff, or retires a dead letter.
+func (s *Store) MarkNotificationEventFailed(ctx context.Context, id string, now time.Time, nextAttemptAt time.Time, lastError string, dead bool) error {
+	if len(lastError) > 512 {
+		lastError = lastError[:512]
+	}
+	return s.withNotificationSystemTx(ctx, func(tx pgx.Tx) error {
+		if dead {
+			_, err := tx.Exec(ctx, `UPDATE notification_events SET processed_at=$2, lease_until=NULL, last_error=$3 WHERE id=$1`, id, now.UTC(), lastError)
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE notification_events SET next_attempt_at=$2, lease_until=NULL, last_error=$3 WHERE id=$1`, id, nextAttemptAt.UTC(), lastError)
+		return err
+	})
 }
 
 func (s *Store) ListPanelNotifications(ctx context.Context, tenantID, userID string, limit int) ([]domain.Notification, error) {
@@ -356,15 +469,19 @@ func (s *Store) DeleteTelegramLink(ctx context.Context, userID string) error {
 }
 
 func (s *Store) EnqueueTelegramNotification(ctx context.Context, tenantID, notificationID string, chatID int64, body string, now time.Time) error {
-	body = domain.TruncateTelegramText(body)
 	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO telegram_outbox (tenant_id, notification_id, chat_id, body, next_attempt_at)
-			VALUES ($1,$2,$3,$4,$5)
-			ON CONFLICT (notification_id) DO NOTHING`,
-			tenantID, notificationID, chatID, body, now.UTC())
-		return err
+		return insertTelegramOutboxTx(ctx, tx, tenantID, notificationID, chatID, body, now)
 	})
+}
+
+func insertTelegramOutboxTx(ctx context.Context, tx pgx.Tx, tenantID, notificationID string, chatID int64, body string, now time.Time) error {
+	body = domain.TruncateTelegramText(body)
+	_, err := tx.Exec(ctx, `
+		INSERT INTO telegram_outbox (tenant_id, notification_id, chat_id, body, next_attempt_at)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (notification_id) DO NOTHING`,
+		tenantID, notificationID, chatID, body, now.UTC())
+	return err
 }
 
 const telegramOutboxColumns = `id::text, tenant_id::text, notification_id::text, chat_id, body, status, attempts, max_attempts, next_attempt_at, last_attempt_at, last_error, created_at, sent_at`

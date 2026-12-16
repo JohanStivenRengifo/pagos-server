@@ -130,7 +130,8 @@ GRANT SELECT, INSERT, UPDATE ON
     telegram_link_tokens,
     telegram_outbox,
     notification_rate_windows,
-    tenant_notification_settings
+    tenant_notification_settings,
+    notification_events
 TO pagos_runtime;
 
 -- Revoking team access deletes the membership row; DELETE is needed only here.

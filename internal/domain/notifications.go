@@ -161,6 +161,23 @@ type Notification struct {
 
 func (n Notification) Read() bool { return n.ReadAt != nil }
 
+// NotificationEventRecord is a queued event waiting for fan-out by the
+// notification worker.
+type NotificationEventRecord struct {
+	ID            string
+	TenantID      string
+	Event         NotificationEvent
+	DedupeKey     string
+	Title         string
+	Body          string
+	LinkPath      string
+	TelegramBody  string
+	EmailSubject  string
+	Attempts      int
+	NextAttemptAt time.Time
+	CreatedAt     time.Time
+}
+
 type NotificationRecipient struct {
 	UserID string
 	Email  string
@@ -245,6 +262,19 @@ type TelegramOutboxMessage struct {
 	LastError      string
 	CreatedAt      time.Time
 	SentAt         *time.Time
+}
+
+// TelegramDelivery is one queued Telegram message for a notification.
+type TelegramDelivery struct {
+	ChatID int64
+	Body   string
+}
+
+// NotificationDelivery is the durable delivery row written in the same
+// transaction as its notification. A nil delivery means panel-only.
+type NotificationDelivery struct {
+	Telegram *TelegramDelivery
+	Mail     *MailOutboxMessage
 }
 
 // PaymentMatched is the bank alert that paid a cobro. The inbound mail
