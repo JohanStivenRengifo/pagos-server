@@ -167,6 +167,9 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT, UPDATE ON `+quotedSchema+`.tenants, `+quotedSchema+`.tenant_accounts, `+quotedSchema+`.payment_intents, `+quotedSchema+`.inbound_messages, `+quotedSchema+`.gmail_confirmations, `+quotedSchema+`.outbox_events, `+quotedSchema+`.users, `+quotedSchema+`.memberships, `+quotedSchema+`.api_keys, `+quotedSchema+`.inbound_addresses, `+quotedSchema+`.account_verification_challenges, `+quotedSchema+`.webhook_endpoints, `+quotedSchema+`.webhook_deliveries, `+quotedSchema+`.tenant_silent_state, `+quotedSchema+`.tenant_api_rate_windows, `+quotedSchema+`.verification_requests, `+quotedSchema+`.receipt_hashes, `+quotedSchema+`.payment_intent_public_tokens, `+quotedSchema+`.otp_challenges, `+quotedSchema+`.person_sessions, `+quotedSchema+`.mail_outbox, `+quotedSchema+`.onboarding_wizard, `+quotedSchema+`.tenant_branding, `+quotedSchema+`.team_invitations TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.memberships TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +244,22 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	}
 	if summary, err := repo.LookupFraudSignal(ctx, tenant.ID, domain.FraudSignalPhone, "+573001234567", time.Now().UTC()); err != nil || summary != nil {
 		t.Fatalf("runtime threshold function = %+v, %v, want no cross-tenant summary", summary, err)
+	}
+	// Team access revocation runs as the runtime role: memberships needs DELETE.
+	ownerUser, err := repo.CreateUser(ctx, NewUser{TenantID: tenant.ID, Email: "runtime-owner@example.com", DisplayName: "Owner"})
+	if err != nil {
+		t.Fatalf("runtime owner user write: %v", err)
+	}
+	memberUser, err := repo.CreateUser(ctx, NewUser{TenantID: tenant.ID, Email: "runtime-member@example.com", DisplayName: "Member"})
+	if err != nil {
+		t.Fatalf("runtime member user write: %v", err)
+	}
+	memberMembership, err := repo.CreateMembership(ctx, NewMembership{TenantID: tenant.ID, UserID: memberUser.ID, Role: domain.RoleViewer})
+	if err != nil {
+		t.Fatalf("runtime member membership write: %v", err)
+	}
+	if err := repo.RevokeMembership(ctx, tenant.ID, memberMembership.ID, domain.RoleOwner, ownerUser.ID); err != nil {
+		t.Fatalf("runtime membership revoke: %v", err)
 	}
 
 	_, err = repo.pool.Exec(ctx, `SELECT count(*) FROM schema_migrations`)

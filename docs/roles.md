@@ -103,6 +103,15 @@ La sesión guarda una foto del rol al elegir negocio. Por eso:
 - El miembro deberá ingresar de nuevo y elegir el negocio para tener el rol
   actualizado.
 
+### Llaves API
+
+Revocar el acceso de una persona cierra sus sesiones de ese negocio, pero **no**
+revoca las llaves API que haya creado. Las llaves son credenciales de máquina
+separadas: una llave con scope `intents:write` sigue operando aunque su creador
+ya no tenga membresía (su rol queda vacío, así que las rutas administrativas la
+rechazan, pero los scopes de escritura siguen vigentes). Al revocar a alguien,
+revisa y revoca sus llaves en **Llaves API**.
+
 ## Roles y scopes de API
 
 Las llaves API se autorizan por scopes (`intents:read`, `intents:write`,

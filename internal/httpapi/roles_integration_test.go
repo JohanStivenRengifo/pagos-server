@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"pagos/internal/domain"
 )
@@ -161,5 +163,24 @@ func TestDashboardHidesUnauthorizedControls(t *testing.T) {
 	}
 	if body := team(domain.RoleOwner); !strings.Contains(body, `value="OWNER"`) {
 		t.Error("owner team page should offer the OWNER role")
+	}
+}
+
+func TestOnboardingEventsRequireSettingsCapability(t *testing.T) {
+	sessions, handler := matrixSessions(t)
+	for _, role := range []domain.Role{domain.RoleOwner, domain.RoleAdmin, domain.RoleCashier, domain.RoleViewer} {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		req := httptest.NewRequest(http.MethodGet, "/onboarding/events", nil).WithContext(ctx)
+		req.Header.Set("Cookie", sessions[role].cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		cancel()
+		allowed := domain.RoleCan(role, domain.CapSettingsManage)
+		if !allowed && rec.Code != http.StatusForbidden {
+			t.Errorf("GET /onboarding/events as %s = %d, want 403", role, rec.Code)
+		}
+		if allowed && rec.Code != http.StatusOK {
+			t.Errorf("GET /onboarding/events as %s = %d, want 200 stream", role, rec.Code)
+		}
 	}
 }

@@ -126,6 +126,9 @@ GRANT SELECT, INSERT, UPDATE ON
     team_invitations
 TO pagos_runtime;
 
+-- Revoking team access deletes the membership row; DELETE is needed only here.
+GRANT DELETE ON memberships TO pagos_runtime;
+
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
 GRANT SELECT, INSERT ON risk_assessments, payment_reconciliations TO pagos_runtime;

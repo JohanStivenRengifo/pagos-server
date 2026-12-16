@@ -524,6 +524,10 @@ func (s *Server) onboardingEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !s.uiCan(session, domain.CapSettingsManage) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
