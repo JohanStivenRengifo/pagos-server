@@ -1,29 +1,42 @@
 {{define "verifierContent"}}
-<section class="card">
-  <h1>Verificador de comprobantes</h1>
+<section class="card" aria-labelledby="verifier-title">
+  <h1 id="verifier-title">Verificador de comprobantes</h1>
+  <p class="muted">Sube el pantallazo o escribe los datos de la transferencia. Te decimos si puedes entregar el producto.</p>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-  {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
-  {{if .VerificationResult}}<p role="status">Verification: {{.VerificationResult.Status}} {{.VerificationResult.Reason}}</p>{{end}}
-  <form method="post" action="/verifier">
+  {{if .VerificationView}}
+  <div class="result-{{.VerificationView.Tone}}" role="status">
+    <p><strong>{{.VerificationView.Label}}</strong></p>
+    <p>{{.VerificationView.Recommendation}}</p>
+    {{if .VerificationView.Detail}}<p>{{.VerificationView.Detail}}</p>{{end}}
+  </div>
+  {{end}}
+  <form method="post" action="/verifier" enctype="multipart/form-data" novalidate>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <div class="field">
-      <label for="payment_intent_id">Payment intent ID</label>
+      <label for="payment_intent_id">ID del cobro</label>
       <input id="payment_intent_id" name="payment_intent_id" type="text" required>
+      <p class="hint">Aparece en el link de pago o en la lista de cobros.</p>
     </div>
     <div class="field">
-      <label for="amount_cents">Amount (cents)</label>
-      <input id="amount_cents" name="amount_cents" type="number" required>
+      <label for="amount">Monto que vio en el comprobante</label>
+      <input id="amount" name="amount" type="text" inputmode="decimal" required placeholder="$50.037">
+      <p class="hint">Escríbelo como lo ves: $50.037 o 500,37.</p>
     </div>
     <div class="field">
-      <label for="payer_name">Payer name</label>
-      <input id="payer_name" name="payer_name" type="text" required>
+      <label for="payer_name">Nombre de quien pagó</label>
+      <input id="payer_name" name="payer_name" type="text" maxlength="200" required>
     </div>
     <div class="field">
-      <label for="transfer_at">Transfer time</label>
-      <input id="transfer_at" name="transfer_at" type="text" required>
+      <label for="transfer_at">Hora de la transferencia</label>
+      <input id="transfer_at" name="transfer_at" type="datetime-local" required>
     </div>
-    <button type="submit">Verify receipt</button>
+    <div class="field">
+      <label for="receipt">Pantallazo del comprobante (opcional)</label>
+      <input id="receipt" name="receipt" type="file" accept="image/png,image/jpeg,image/gif">
+      <p class="hint">PNG, JPEG o GIF. Máximo 5 MB. Si ya usaron el mismo comprobante, te avisamos.</p>
+    </div>
+    <button type="submit">Revisar el pago</button>
   </form>
 </section>
 {{end}}

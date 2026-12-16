@@ -128,6 +128,8 @@ TO pagos_runtime;
 
 -- Revoking team access deletes the membership row; DELETE is needed only here.
 GRANT DELETE ON memberships TO pagos_runtime;
+-- Saving onboarding without a logo deletes the previous branding row.
+GRANT DELETE ON tenant_branding TO pagos_runtime;
 
 GRANT SELECT, INSERT ON verification_requests, receipt_hashes TO pagos_runtime;
 GRANT SELECT, INSERT, UPDATE ON risk_policies TO pagos_runtime;
@@ -332,9 +334,10 @@ La purga conserva importes, estados, hashes, referencias, pseudónimos y auditor
 ## Interfaz Fase 3
 
 La interfaz server-rendered usa `html/template` + `embed` y no requiere build
-frontend. Todas las respuestas UI incluyen CSP estricta (`script-src 'none'`),
-`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
-same-origin` y `Cache-Control: no-store`.
+frontend. Todas las respuestas UI incluyen CSP estricta (`script-src 'self'`,
+solo JS propio sin build), `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: same-origin` y
+`Cache-Control: no-store`.
 
 ### Sesiones y CSRF
 
@@ -345,17 +348,20 @@ same-origin` y `Cache-Control: no-store`.
 
 ### Pantallas y roles
 
-- `/intents`, `/review`, `/verifier`, `/onboarding`: disponibles para sesiones autenticadas; acciones sensibles requieren rol adecuado.
-- `/keys`, `/audit`: requieren `OWNER`/`ADMIN` (o sesión con scope admin equivalente).
-- `/webhooks`: requiere `webhooks:manage` o rol `OWNER`/`ADMIN`.
-- Reconciliación manual y verificación de cuenta exigen `OWNER`/`ADMIN`.
+La matriz de [docs/roles.md](../roles.md) es la fuente única; cada pantalla y acción valida el mismo permiso en servidor y oculta el control en la UI.
+
+- `/intents`: cualquier rol; crear y revocar links requiere `OWNER`/`ADMIN`/`CASHIER`.
+- `/verifier`: `OWNER`/`ADMIN`/`CASHIER`.
+- `/review`: solo `OWNER`/`ADMIN`; la conciliación manual exige motivo y queda auditada.
+- `/onboarding`, `/keys`, `/webhooks`, `/audit`, `/team`: `OWNER`/`ADMIN` (webhooks requiere además `webhooks:manage`).
 
 ### Página pública
 
 - `/p/{token}` y aliases `/pay|/payment|/public/{token}` son no autenticados.
-- Solo muestran monto, banco, llave/cuenta enmascarada, estado y expiración.
-- No exponen datos de pagador, IDs internos sensibles ni otros intents.
-- Incluye mensaje explícito: “No envíes pantallazos; el pago se confirma solo”.
+- Muestran logo y nombre del negocio (de `tenant_branding`/`tenants`), monto exacto, llave con botón copiar, concepto, vencimiento y estado en vivo.
+- No exponen datos de pagador, IDs internos, `tenant_id` ni otros cobros.
+- Incluyen `noindex, nofollow` (meta robots y cabecera `X-Robots-Tag`).
+- Incluye mensaje explícito: “No envíes pantallazo, el pago se confirma solo”.
 - SSE público `/p/{token}/events` emite estado público y termina en `paid`/`expired`.
 
 ### Riesgos residuales Fase 3

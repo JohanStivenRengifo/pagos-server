@@ -42,6 +42,7 @@ button:focus, input:focus, select:focus { outline: 3px solid #93c5fd; outline-of
 .wizard-substep { margin: 1.25rem 0; padding-top: 1rem; border-top: 1px solid #e5e7eb; }
 .wizard-shot { width: 100%; max-width: 720px; height: auto; border: 1px solid #dbe4ee; border-radius: .75rem; margin-top: .5rem; }
 .copy-row { display: flex; gap: .5rem; align-items: stretch; }
+.copy-status { align-self: center; color: var(--muted); font-size: .9rem; }
 .copy-row input { flex: 1; min-width: 0; }
 .code-display { font-size: 1.5rem; padding: .75rem 1rem; background: #f8fafc; border: 1px dashed #94a3b8; border-radius: .5rem; letter-spacing: .08em; }
 .radio, .checkbox { display: flex; gap: .5rem; align-items: flex-start; margin: .5rem 0; font-weight: 400; }
@@ -54,3 +55,32 @@ legend { font-weight: 600; margin-bottom: .25rem; }
 @media (max-width: 640px) {
   .copy-row { flex-direction: column; }
 }
+
+/* Daily operations: cobros, review, verifier, public page */
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.intent-result { margin: 1rem 0 1.5rem; padding: 1rem; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: .75rem; }
+.amount { font-size: 2.25rem; font-weight: 800; margin: .25rem 0 .75rem; letter-spacing: .01em; }
+.amount--public { font-size: 3rem; text-align: center; }
+.button-link { display: inline-block; padding: .6rem .9rem; background: var(--accent); color: #fff; border-radius: .5rem; text-decoration: none; font-weight: 600; }
+.button-link:focus { outline: 3px solid #93c5fd; outline-offset: 2px; }
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+.filters a { padding: .35rem .7rem; border: 1px solid #d1d5db; border-radius: 999px; text-decoration: none; color: var(--fg); background: #fff; }
+.filters a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .5rem; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+.badge { display: inline-block; padding: .15rem .5rem; border-radius: .35rem; font-size: .85rem; font-weight: 600; background: #e5e7eb; }
+.badge--esperando { background: #dbeafe; color: #1e3a8a; }
+.badge--verificando { background: #fef3c7; color: #92400e; }
+.badge--pagado { background: #dcfce7; color: #166534; }
+.badge--pagado_tarde { background: #ffedd5; color: #9a3412; }
+.badge--revisar { background: #fee2e2; color: #991b1b; }
+.badge--vencido { background: #e5e7eb; color: #374151; }
+.result-ok { color: #166534; background: #f0fdf4; border: 1px solid #86efac; padding: .75rem; border-radius: .5rem; font-weight: 600; }
+.result-warn { color: #92400e; background: #fffbeb; border: 1px solid #f59e0b; padding: .75rem; border-radius: .5rem; font-weight: 600; }
+.result-danger { color: var(--danger); background: #fef2f2; border: 1px solid #fca5a5; padding: .75rem; border-radius: .5rem; font-weight: 600; }
+.brand { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
+.brand-logo { width: 48px; height: 48px; object-fit: contain; border-radius: .5rem; background: #fff; }
+.review-rules { margin: .25rem 0; padding-left: 1.1rem; color: var(--muted); }
+.transfer-card { border: 1px solid #e5e7eb; border-radius: .75rem; padding: .75rem; margin-bottom: .75rem; }
+

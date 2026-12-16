@@ -14,33 +14,30 @@ import (
 )
 
 type pageData struct {
-	Title              string
-	Error              string
-	Success            string
-	CSRFToken          string
-	Session            *ui.Session
-	Content            template.HTML
-	Intents            []domain.PaymentIntent
-	Inbound            []domain.InboundMessage
-	Accounts           []domain.TenantAccount
-	APIKeys            []domain.APIKey
-	Webhooks           []domain.WebhookEndpoint
-	WebhookEvents      []domain.WebhookEvent
-	Audit              []domain.AuditEntry
-	GmailCode          string
-	GmailFound         bool
-	OutlookWarning     bool
-	VerificationResult *domain.VerificationResult
-	CreatedKey         *domain.CreatedAPIKey
-	PublicPayment      *domain.PublicPayment
-	Token              string
-	Status             string
-	Email              string
-	Step               string
-	Sessions           []domain.SessionView
-	Memberships        []domain.PersonMembership
-	ActiveTenantID     string
-	IsNewUser          bool
+	Title          string
+	Error          string
+	Success        string
+	CSRFToken      string
+	Session        *ui.Session
+	Content        template.HTML
+	Accounts       []domain.TenantAccount
+	APIKeys        []domain.APIKey
+	Webhooks       []domain.WebhookEndpoint
+	WebhookEvents  []domain.WebhookEvent
+	Audit          []domain.AuditEntry
+	GmailCode      string
+	GmailFound     bool
+	OutlookWarning bool
+	CreatedKey     *domain.CreatedAPIKey
+	PublicPayment  *domain.PublicPayment
+	Token          string
+	Status         string
+	Email          string
+	Step           string
+	Sessions       []domain.SessionView
+	Memberships    []domain.PersonMembership
+	ActiveTenantID string
+	IsNewUser      bool
 
 	TeamMembers     []domain.TeamMember
 	TeamInvitations []domain.TeamInvitation
@@ -58,6 +55,22 @@ type pageData struct {
 	WizardProvider        string
 	WizardDiagnosis       *onboardingDiagnosis
 	VerificationChallenge *domain.VerificationChallenge
+
+	IntentRows        []intentRowView
+	IntentFilters     []intentFilterView
+	IntentState       domain.IntentState
+	NewIdempotencyKey string
+	CreatedIntent     *domain.PaymentIntent
+	PublicURL         string
+	WhatsAppURL       string
+	ShareText         string
+	ReviewItems       []reviewItemView
+	VerificationView  *verificationView
+	BusinessName      string
+	BusinessLogoURI   template.URL
+	Concept           string
+	StatusLabel       string
+	NoIndex           bool
 }
 
 type onboardingStepView struct {

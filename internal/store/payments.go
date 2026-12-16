@@ -19,9 +19,31 @@ import (
 
 const paymentIntentColumns = `
 	id, tenant_id, expected_amount_cents, status, created_at, expires_at, grace_until, paid_at,
-	coalesce(matched_message_id::text, ''), review_required, review_reason`
+	coalesce(matched_message_id::text, ''), review_required, review_reason, concept, customer_name, customer_phone`
 
+// paymentIntentViewColumns joins the bank alert that paid the intent so the
+// panel can show who paid and when the transfer really happened.
+const paymentIntentViewColumns = `
+	pi.id, pi.tenant_id, pi.expected_amount_cents, pi.status, pi.created_at, pi.expires_at,
+	pi.grace_until, pi.paid_at, coalesce(pi.matched_message_id::text, ''), pi.review_required,
+	pi.review_reason, pi.concept, pi.customer_name, pi.customer_phone,
+	coalesce(m.payer_name, ''), m.message_date`
+
+// CreatePaymentIntent keeps the old call shape for internal callers and tests.
 func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKey string, baseAmountCents int64, ttl time.Duration) (PaymentIntent, error) {
+	return s.CreatePaymentIntentDetailed(ctx, domain.NewPaymentIntent{
+		TenantID: tenantID, IdempotencyKey: idempotencyKey, BaseAmountCents: baseAmountCents, TTL: ttl,
+	})
+}
+
+func (s *Store) CreatePaymentIntentDetailed(ctx context.Context, input domain.NewPaymentIntent) (PaymentIntent, error) {
+	tenantID := input.TenantID
+	idempotencyKey := input.IdempotencyKey
+	baseAmountCents := input.BaseAmountCents
+	ttl := input.TTL
+	concept := strings.TrimSpace(input.Concept)
+	customerName := strings.TrimSpace(input.CustomerName)
+	customerPhone := strings.TrimSpace(input.CustomerPhone)
 	if len(idempotencyKey) < 1 || len(idempotencyKey) > 128 {
 		return PaymentIntent{}, errors.New("idempotency key must contain between 1 and 128 bytes")
 	}
@@ -30,6 +52,9 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 	}
 	if ttl < 0 {
 		return PaymentIntent{}, errors.New("ttl must not be negative")
+	}
+	if len(concept) > 200 || len(customerName) > 120 || !domain.ValidCustomerPhone(customerPhone) {
+		return PaymentIntent{}, fmt.Errorf("%w: invalid payment intent details", ErrInvalidInput)
 	}
 	now := time.Now().UTC()
 	createdToken := ""
@@ -51,7 +76,8 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 			return errors.New("ttl must be positive")
 		}
 		graceWindow := time.Duration(tenantGraceSeconds) * time.Second
-		requestHash := sha256.Sum256([]byte(strconv.FormatInt(baseAmountCents, 10) + "\n" + ttl.String()))
+		requestHash := sha256.Sum256([]byte(strconv.FormatInt(baseAmountCents, 10) + "\n" + ttl.String() +
+			"\n" + concept + "\n" + customerName + "\n" + customerPhone))
 		expiresAt := now.Add(ttl)
 		graceUntil := expiresAt.Add(graceWindow)
 
@@ -67,11 +93,11 @@ func (s *Store) CreatePaymentIntent(ctx context.Context, tenantID, idempotencyKe
 			var candidateIntent PaymentIntent
 			err := tx.QueryRow(ctx, `
 				INSERT INTO payment_intents
-					(tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at, grace_until)
-				VALUES ($1, $2, $3, $4, $5, $6)
+					(tenant_id, expected_amount_cents, idempotency_key, request_hash, expires_at, grace_until, concept, customer_name, customer_phone)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 				ON CONFLICT DO NOTHING
 				RETURNING `+paymentIntentColumns,
-				tenantID, candidate, idempotencyKey, requestHash[:], expiresAt, graceUntil,
+				tenantID, candidate, idempotencyKey, requestHash[:], expiresAt, graceUntil, concept, customerName, customerPhone,
 			).Scan(paymentIntentDestinations(&candidateIntent)...)
 			if err == nil {
 				intent = candidateIntent
@@ -178,6 +204,18 @@ func expireIntents(ctx context.Context, tx pgx.Tx, tenantID string, now time.Tim
 	return nil
 }
 
+// PaymentIntentConcept reads only the concept for the public page, without
+// running the expiry sweep that a full intent read performs.
+func (s *Store) PaymentIntentConcept(ctx context.Context, tenantID, id string) (string, error) {
+	var concept string
+	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT concept FROM payment_intents
+			WHERE tenant_id=$1 AND id=$2`, tenantID, id).Scan(&concept)
+	})
+	return concept, err
+}
+
 func (s *Store) GetPaymentIntent(ctx context.Context, tenantID, id string) (PaymentIntent, bool, error) {
 	var intent PaymentIntent
 	var found bool
@@ -203,24 +241,40 @@ func (s *Store) GetPaymentIntent(ctx context.Context, tenantID, id string) (Paym
 }
 
 func (s *Store) ListPaymentIntents(ctx context.Context, tenantID string, limit, offset int) ([]PaymentIntent, error) {
+	return s.ListPaymentIntentsByState(ctx, tenantID, "", limit, offset)
+}
+
+// ListPaymentIntentsByState lists cobros for the panel, optionally filtered by
+// the Spanish state, with the payer data from the matching bank alert.
+func (s *Store) ListPaymentIntentsByState(ctx context.Context, tenantID string, state domain.IntentState, limit, offset int) ([]PaymentIntent, error) {
+	if state != "" && !state.Valid() {
+		return nil, fmt.Errorf("%w: invalid intent state", ErrInvalidInput)
+	}
 	limit, offset = normalizePage(limit, offset)
 	var intents []PaymentIntent
 	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		if err := expireIntents(ctx, tx, tenantID, time.Now()); err != nil {
+		now := time.Now().UTC()
+		if err := expireIntents(ctx, tx, tenantID, now); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			SELECT `+paymentIntentColumns+`
-			FROM payment_intents
-			WHERE tenant_id=$1
-			ORDER BY created_at DESC
-			LIMIT $2 OFFSET $3`, tenantID, limit, offset)
+		query := `
+			SELECT ` + paymentIntentViewColumns + `
+			FROM payment_intents pi
+			LEFT JOIN inbound_messages m ON m.tenant_id = pi.tenant_id AND m.id = pi.matched_message_id
+			WHERE pi.tenant_id=$1 AND $2::timestamptz IS NOT NULL`
+		args := []any{tenantID, now}
+		if state != "" {
+			query += ` AND (` + intentStateCondition(state) + `)`
+		}
+		query += ` ORDER BY pi.created_at DESC LIMIT $3 OFFSET $4`
+		args = append(args, limit, offset)
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			intent, err := scanPaymentIntent(rows)
+			intent, err := scanPaymentIntentView(rows)
 			if err != nil {
 				return err
 			}
@@ -229,6 +283,37 @@ func (s *Store) ListPaymentIntents(ctx context.Context, tenantID string, limit, 
 		return rows.Err()
 	})
 	return intents, err
+}
+
+// intentStateCondition mirrors domain.PaymentIntentState in SQL. $2 is "now".
+func intentStateCondition(state domain.IntentState) string {
+	switch state {
+	case domain.IntentStateWaiting:
+		return `pi.status='PENDING' AND NOT pi.review_required AND pi.expires_at > $2::timestamptz`
+	case domain.IntentStateVerifying:
+		return `pi.status='PENDING' AND NOT pi.review_required AND pi.expires_at <= $2::timestamptz AND pi.grace_until > $2::timestamptz`
+	case domain.IntentStateReview:
+		return `pi.status='PENDING' AND pi.review_required`
+	case domain.IntentStatePaid:
+		return `pi.status='PAID'`
+	case domain.IntentStateLatePaid:
+		return `pi.status='LATE_MATCHED'`
+	case domain.IntentStateExpired:
+		return `pi.status='EXPIRED' OR (pi.status='PENDING' AND NOT pi.review_required AND pi.grace_until <= $2::timestamptz)`
+	default:
+		return `false`
+	}
+}
+
+func scanPaymentIntentView(row pgx.Row) (PaymentIntent, error) {
+	var intent PaymentIntent
+	err := row.Scan(paymentIntentViewDestinations(&intent)...)
+	return intent, err
+}
+
+func paymentIntentViewDestinations(intent *PaymentIntent) []any {
+	destinations := paymentIntentDestinations(intent)
+	return append(destinations, &intent.PayerName, &intent.TransferAt)
 }
 
 func scanPaymentIntent(row pgx.Row) (PaymentIntent, error) {
@@ -250,6 +335,9 @@ func paymentIntentDestinations(intent *PaymentIntent) []any {
 		&intent.MatchedMessageID,
 		&intent.ReviewRequired,
 		&intent.ReviewReason,
+		&intent.Concept,
+		&intent.CustomerName,
+		&intent.CustomerPhone,
 	}
 }
 

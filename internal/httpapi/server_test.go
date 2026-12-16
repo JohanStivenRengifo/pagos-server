@@ -24,6 +24,10 @@ type fakeStore struct {
 	intents                      map[string]store.PaymentIntent
 	createIntentErr              error
 	lastIntentTenant             string
+	lastIntentInput              domain.NewPaymentIntent
+	intentListSequence           [][]domain.PaymentIntent
+	lastIntentState              domain.IntentState
+	riskRulesByIntent            map[string][]domain.TriggeredRiskRule
 	listIntentCalls              int
 	inbound                      map[string]store.InboundMessage
 	gmailCode                    string
@@ -153,6 +157,7 @@ func newFakeStore() *fakeStore {
 		branding:          make(map[string]domain.TenantBranding),
 		teamInvitations:   make(map[string][]domain.TeamInvitation),
 		invitationsByHash: make(map[string]domain.TeamInvitation),
+		riskRulesByIntent: make(map[string][]domain.TriggeredRiskRule),
 	}
 }
 
@@ -181,13 +186,17 @@ func (f *fakeStore) UpsertTenantAccount(_ context.Context, tenantID, bank, last4
 	return nil
 }
 
-func (f *fakeStore) CreatePaymentIntent(_ context.Context, tenantID, _ string, _ int64, _ time.Duration) (store.PaymentIntent, error) {
+func (f *fakeStore) CreatePaymentIntent(ctx context.Context, tenantID, _ string, baseAmountCents int64, _ time.Duration) (store.PaymentIntent, error) {
 	f.lastIntentTenant = tenantID
 	if f.createIntentErr != nil {
 		return store.PaymentIntent{}, f.createIntentErr
 	}
+	amount := int64(100001)
+	if baseAmountCents > 0 {
+		amount = baseAmountCents + 1
+	}
 	token := "public-token-intent-new"
-	intent := store.PaymentIntent{ID: "intent-new", TenantID: tenantID, ExpectedAmountCents: 100001, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), PublicToken: token}
+	intent := store.PaymentIntent{ID: "intent-new", TenantID: tenantID, ExpectedAmountCents: amount, Status: "PENDING", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), PublicToken: token}
 	if f.publicPayments == nil {
 		f.publicPayments = make(map[string]domain.PublicPayment)
 	}
@@ -197,6 +206,18 @@ func (f *fakeStore) CreatePaymentIntent(_ context.Context, tenantID, _ string, _
 	} else {
 		f.publicPayments[token] = domain.PublicPayment{Intent: intent}
 	}
+	return intent, nil
+}
+
+func (f *fakeStore) CreatePaymentIntentDetailed(ctx context.Context, input domain.NewPaymentIntent) (store.PaymentIntent, error) {
+	f.lastIntentInput = input
+	intent, err := f.CreatePaymentIntent(ctx, input.TenantID, input.IdempotencyKey, input.BaseAmountCents, input.TTL)
+	if err != nil {
+		return store.PaymentIntent{}, err
+	}
+	intent.Concept = input.Concept
+	intent.CustomerName = input.CustomerName
+	intent.CustomerPhone = input.CustomerPhone
 	return intent, nil
 }
 
@@ -267,6 +288,38 @@ func (f *fakeStore) ListPaymentIntents(_ context.Context, tenantID string, _, _ 
 		}
 	}
 	return result, nil
+}
+
+func (f *fakeStore) ListPaymentIntentsByState(_ context.Context, tenantID string, state domain.IntentState, _, _ int) ([]store.PaymentIntent, error) {
+	f.lastIntentState = state
+	if len(f.intentListSequence) > 0 {
+		next := f.intentListSequence[0]
+		f.intentListSequence = f.intentListSequence[1:]
+		return next, nil
+	}
+	now := time.Now()
+	var result []store.PaymentIntent
+	for _, intent := range f.intents {
+		if intent.TenantID != tenantID {
+			continue
+		}
+		if state != "" && domain.PaymentIntentState(intent, now) != state {
+			continue
+		}
+		result = append(result, intent)
+	}
+	return result, nil
+}
+
+func (f *fakeStore) LatestRiskRulesForIntent(_ context.Context, tenantID, intentID string) ([]domain.TriggeredRiskRule, error) {
+	return f.riskRulesByIntent[intentID], nil
+}
+
+func (f *fakeStore) PaymentIntentConcept(_ context.Context, tenantID, intentID string) (string, error) {
+	if intent, ok := f.intents[intentID]; ok && intent.TenantID == tenantID {
+		return intent.Concept, nil
+	}
+	return "", nil
 }
 
 func (f *fakeStore) GetInboundMessage(_ context.Context, tenantID, id string) (store.InboundMessage, bool, error) {

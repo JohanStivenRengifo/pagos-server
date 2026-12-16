@@ -41,6 +41,120 @@ type PaymentIntent struct {
 	ReviewRequired      bool
 	ReviewReason        string
 	PublicToken         string
+	Concept             string
+	CustomerName        string
+	CustomerPhone       string
+	// PayerName and TransferAt come from the bank alert that paid this intent.
+	PayerName  string
+	TransferAt *time.Time
+}
+
+// NewPaymentIntent carries everything a business person entered for a new
+// cobro. CustomerName and CustomerPhone are optional.
+type NewPaymentIntent struct {
+	TenantID        string
+	IdempotencyKey  string
+	BaseAmountCents int64
+	TTL             time.Duration
+	Concept         string
+	CustomerName    string
+	CustomerPhone   string
+}
+
+// ValidCustomerPhone accepts an optional Colombian-style phone: digits with
+// spaces, dashes, parentheses or a leading plus. Empty means "not provided".
+func ValidCustomerPhone(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) < 7 || len(value) > 20 {
+		return false
+	}
+	digits := 0
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '+' || r == '-' || r == ' ' || r == '(' || r == ')':
+		default:
+			return false
+		}
+	}
+	return digits >= 7
+}
+
+// IntentState is the Spanish, non-technical state shown in the panel and used
+// as the list filter.
+type IntentState string
+
+const (
+	IntentStateWaiting   IntentState = "esperando"
+	IntentStateVerifying IntentState = "verificando"
+	IntentStatePaid      IntentState = "pagado"
+	IntentStateLatePaid  IntentState = "pagado_tarde"
+	IntentStateReview    IntentState = "revisar"
+	IntentStateExpired   IntentState = "vencido"
+)
+
+// IntentStates is the display and filter order of every cobro state.
+var IntentStates = []IntentState{
+	IntentStateWaiting, IntentStateVerifying, IntentStatePaid,
+	IntentStateLatePaid, IntentStateReview, IntentStateExpired,
+}
+
+func (s IntentState) Valid() bool {
+	for _, state := range IntentStates {
+		if s == state {
+			return true
+		}
+	}
+	return false
+}
+
+func (s IntentState) Label() string {
+	switch s {
+	case IntentStateWaiting:
+		return "Esperando"
+	case IntentStateVerifying:
+		return "Verificando"
+	case IntentStatePaid:
+		return "Pagado"
+	case IntentStateLatePaid:
+		return "Pagado tarde"
+	case IntentStateReview:
+		return "Revisar"
+	case IntentStateExpired:
+		return "Vencido"
+	default:
+		return ""
+	}
+}
+
+// PaymentIntentState maps an intent to what a non-technical user needs to see.
+// Expiry is evaluated here too so a PENDING row past its grace window never
+// shows as waiting even before the next expiry sweep.
+func PaymentIntentState(intent PaymentIntent, now time.Time) IntentState {
+	switch intent.Status {
+	case "PAID":
+		return IntentStatePaid
+	case "LATE_MATCHED":
+		return IntentStateLatePaid
+	case "EXPIRED":
+		return IntentStateExpired
+	case "PENDING":
+		if intent.ReviewRequired {
+			return IntentStateReview
+		}
+		if !intent.ExpiresAt.IsZero() && !now.Before(intent.ExpiresAt) {
+			if intent.GraceUntil.IsZero() || now.Before(intent.GraceUntil) {
+				return IntentStateVerifying
+			}
+			return IntentStateExpired
+		}
+		return IntentStateWaiting
+	default:
+		return IntentStateWaiting
+	}
 }
 
 type PublicPayment struct {

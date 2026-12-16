@@ -1,51 +1,101 @@
 {{define "intentsContent"}}
-<section class="card">
-  <h1>Cobros</h1>
-  <p><a href="/intents/events">Live updates (SSE)</a></p>
+<section class="card" aria-labelledby="intents-title">
+  <h1 id="intents-title">Cobros</h1>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
+
+  {{if .CreatedIntent}}
+  <section class="intent-result" aria-labelledby="intent-result-title">
+    <h2 id="intent-result-title">Tu cobro está listo</h2>
+    <p class="amount">{{formatCOP .CreatedIntent.ExpectedAmountCents}}</p>
+    <p>Pide al cliente transferir <strong>exactamente</strong> este monto. El monto no es redondo a propósito: ese valor único identifica el pago entre todos los cobros.</p>
+    {{if .CreatedIntent.Concept}}<p><strong>Concepto:</strong> {{.CreatedIntent.Concept}}</p>{{end}}
+    {{if .PublicURL}}
+    <p><strong>Link de pago:</strong> <a href="/p/{{.CreatedIntent.PublicToken}}">/p/{{.CreatedIntent.PublicToken}}</a></p>
+    <p><a class="button-link" href="{{.WhatsAppURL}}" target="_blank" rel="noopener">Enviar por WhatsApp</a></p>
+    <div class="copy-row">
+      <label class="visually-hidden" for="share-text">Texto para enviar</label>
+      <input id="share-text" readonly value="{{.ShareText}}">
+      <button type="button" data-copy="share-text" hidden>Copiar texto</button>
+      <span class="copy-status" role="status"></span>
+    </div>
+    <div class="copy-row">
+      <label class="visually-hidden" for="share-link">Link de pago</label>
+      <input id="share-link" readonly value="{{.PublicURL}}">
+      <button type="button" data-copy="share-link" hidden>Copiar link</button>
+      <span class="copy-status" role="status"></span>
+    </div>
+    {{end}}
+  </section>
+  {{end}}
+
   {{if .Permissions.Allows "intents.create"}}
-  <form method="post" action="/intents">
+  <form method="post" action="/intents" novalidate>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="hidden" name="idempotency_key" value="{{.NewIdempotencyKey}}">
     <div class="field">
-      <label for="base_amount_cents">Base amount (cents)</label>
-      <input id="base_amount_cents" name="base_amount_cents" type="number" required>
+      <label for="monto">Monto (pesos)</label>
+      <input id="monto" name="monto" type="number" min="100" step="1" inputmode="numeric" required placeholder="50000">
+      <p class="hint">Escribe el monto sin puntos. El sistema le suma unos centavos para que sea único.</p>
     </div>
     <div class="field">
-      <label for="expires_in_seconds">Expires (seconds)</label>
-      <input id="expires_in_seconds" name="expires_in_seconds" type="number" value="3600">
+      <label for="concept">Concepto</label>
+      <input id="concept" name="concept" type="text" maxlength="200" required placeholder="Camisa talla M">
     </div>
     <div class="field">
-      <label for="idempotency_key">Idempotency key</label>
-      <input id="idempotency_key" name="idempotency_key" type="text" required>
+      <label for="customer_name">Nombre del cliente (opcional)</label>
+      <input id="customer_name" name="customer_name" type="text" maxlength="120" autocomplete="name">
     </div>
-    <button type="submit">Create intent</button>
+    <div class="field">
+      <label for="customer_phone">Teléfono del cliente (opcional)</label>
+      <input id="customer_phone" name="customer_phone" type="tel" maxlength="20" autocomplete="tel" inputmode="tel">
+    </div>
+    <button type="submit">Crear cobro</button>
   </form>
   {{end}}
-  <table>
-    <thead><tr><th>ID</th><th>Amount</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
-    <tbody>
-    {{range $.Intents}}
-      <tr>
-        <td>{{.ID}}</td>
-        <td>{{.ExpectedAmountCents}}</td>
-        <td>{{.Status}}</td>
-        <td>{{.ExpiresAt}}</td>
-        <td>
-          {{if $.Permissions.Allows "intents.create"}}
-          <form method="post" action="/intents" class="inline">
-            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            <input type="hidden" name="action" value="revoke_link">
-            <input type="hidden" name="intent_id" value="{{.ID}}">
-            <button type="submit">Revocar link</button>
-          </form>
-          {{end}}
-        </td>
-      </tr>
+
+  <nav class="filters" aria-label="Filtrar cobros por estado">
+    {{range .IntentFilters}}
+    <a href="{{.URL}}" {{if .Active}}aria-current="page"{{end}}>{{.Label}}</a>
     {{end}}
-    </tbody>
-  </table>
+  </nav>
+
+  <div id="intents-live" data-estado="{{.IntentState}}">
+    <p class="hint" aria-live="off">La lista se actualiza sola cuando cambia un cobro.</p>
+    <div class="table-wrap">
+      <table id="intents-table">
+        <caption class="visually-hidden">Cobros del negocio</caption>
+        <thead><tr><th scope="col">Concepto</th><th scope="col">Monto</th><th scope="col">Estado</th><th scope="col">Pagador</th><th scope="col">Hora de la transferencia</th><th scope="col">Vence</th><th scope="col">Acciones</th></tr></thead>
+        <tbody>
+        {{range .IntentRows}}
+          <tr>
+            <td>{{if .Concept}}{{.Concept}}{{else}}<span class="muted">Sin concepto</span>{{end}}</td>
+            <td>{{formatCOP .ExpectedAmountCents}}</td>
+            <td><span class="badge badge--{{.State}}">{{.StateLabel}}</span></td>
+            <td>{{if .PayerName}}{{.PayerName}}{{else}}<span class="muted">Sin dato</span>{{end}}</td>
+            <td>{{if .TransferAtLabel}}{{.TransferAtLabel}}{{else}}<span class="muted">Sin dato</span>{{end}}</td>
+            <td>{{.ExpiresLabel}}</td>
+            <td>
+              {{if $.Permissions.Allows "intents.create"}}
+              <form method="post" action="/intents" class="inline">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                <input type="hidden" name="action" value="revoke_link">
+                <input type="hidden" name="intent_id" value="{{.ID}}">
+                <button type="submit" class="button-secondary">Revocar link</button>
+              </form>
+              {{end}}
+            </td>
+          </tr>
+        {{else}}
+          <tr><td colspan="7" class="muted">No hay cobros con este estado.</td></tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
 </section>
+<script src="/static/app.js" defer></script>
+<script src="/static/intents.js" defer></script>
 {{end}}

@@ -1,39 +1,30 @@
 {{define "publicPaymentContent"}}
-<section class="card" data-status="{{.Status}}" data-expires-at="{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}" data-grace-until="{{.PublicPayment.Intent.GraceUntil.Format "2006-01-02T15:04:05Z07:00"}}">
-  <h1>Pago</h1>
+<section class="card public-payment" data-status="{{.Status}}" data-expires-at="{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}" data-grace-until="{{.PublicPayment.Intent.GraceUntil.Format "2006-01-02T15:04:05Z07:00"}}">
+  <header class="brand">
+    {{if .BusinessLogoURI}}<img class="brand-logo" src="{{.BusinessLogoURI}}" alt="" width="48" height="48">{{end}}
+    <h1>{{if .BusinessName}}{{.BusinessName}}{{else}}Pago{{end}}</h1>
+  </header>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-  <p class="notice" role="status">No envíes pantallazos; el pago se confirma solo.</p>
-  <dl>
-    <div class="field">
-      <dt>Monto</dt>
-      <dd id="amount">{{formatCOP .PublicPayment.Intent.ExpectedAmountCents}}</dd>
+  <p class="amount amount--public">{{formatCOP .PublicPayment.Intent.ExpectedAmountCents}}</p>
+  {{if .Concept}}<p class="concept">{{.Concept}}</p>{{end}}
+  <p class="notice" role="status">No envíes pantallazo, el pago se confirma solo.</p>
+
+  <div class="field">
+    <span id="bank-key-label" class="key-label"><strong>Llave para transferir</strong></span>
+    <div class="copy-row">
+      <input id="public-bank-key" readonly value="{{.PublicPayment.BankKey}}" aria-labelledby="bank-key-label">
+      <button type="button" data-copy="public-bank-key" hidden>Copiar llave</button>
+      <span class="copy-status" role="status"></span>
     </div>
-    <div class="field">
-      <dt>Banco</dt>
-      <dd id="bank">{{.PublicPayment.Bank}}</dd>
-    </div>
-    <div class="field">
-      <dt>Llave/cuenta</dt>
-      <dd id="bank-key">{{.PublicPayment.BankKey}}</dd>
-    </div>
-    <div class="field">
-      <dt>Últimos 4</dt>
-      <dd id="account-last4">{{.PublicPayment.AccountLast4}}</dd>
-    </div>
-    <div class="field">
-      <dt>Estado</dt>
-      <dd id="status" aria-live="polite">{{if eq .Status "paid"}}Pago confirmado{{else if eq .Status "expired"}}Este cobro venció; pide uno nuevo al negocio{{else if eq .Status "verifying"}}Si ya transferiste, estamos verificando; no vuelvas a pagar{{else}}Transfiere antes de las <time id="expires-message" datetime="{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.PublicPayment.Intent.ExpiresAt.Format "15:04"}} (America/Bogota)</time>{{end}}</dd>
-    </div>
-    <div class="field">
-      <dt>Vence</dt>
-      <dd><time id="expires" datetime="{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.PublicPayment.Intent.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}</time></dd>
-    </div>
-    <div class="field">
-      <dt>Verificación hasta</dt>
-      <dd><time id="grace-until" datetime="{{.PublicPayment.Intent.GraceUntil.Format "2006-01-02T15:04:05Z07:00"}}">{{.PublicPayment.Intent.GraceUntil.Format "2006-01-02T15:04:05Z07:00"}}</time></dd>
-    </div>
-  </dl>
-  <p><a href="/p/{{.Token}}/events">Estado en vivo (SSE)</a></p>
+    <p class="muted">{{.PublicPayment.Bank}}{{if .PublicPayment.AccountLast4}} · cuenta terminada en {{.PublicPayment.AccountLast4}}{{end}}</p>
+  </div>
+
+  <p id="status" class="status" aria-live="polite">
+    {{if eq .Status "waiting"}}Esperando tu pago. Transfiere antes de las {{formatBogota .PublicPayment.Intent.ExpiresAt}}.{{else}}{{.StatusLabel}}{{end}}
+  </p>
+  <p class="muted">Vence: {{formatBogota .PublicPayment.Intent.ExpiresAt}}</p>
+  <p><a href="/p/{{.Token}}/events">Estado en vivo</a></p>
 </section>
+<script src="/static/app.js" defer></script>
 <script src="/static/public.js" defer></script>
 {{end}}

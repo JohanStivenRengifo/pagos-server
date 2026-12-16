@@ -38,8 +38,8 @@ func TestUIDashboardScreensRenderForAuthenticatedUser(t *testing.T) {
 		markers []string
 	}{
 		{path: "/", markers: []string{`class="skip-link"`, `href="#main"`, `id="main"`, `Panel`, `Ingresaste como`}},
-		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Cobros`, `<label for="base_amount_cents">`, `name="csrf_token"`}},
-		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Revisión`, `<label for="intent_id">`, `name="csrf_token"`}},
+		{path: "/intents", markers: []string{`class="skip-link"`, `id="main"`, `Cobros`, `<label for="monto">`, `name="csrf_token"`}},
+		{path: "/review", markers: []string{`class="skip-link"`, `id="main"`, `Revisar transferencias`, `Motivo (obligatorio)`, `name="csrf_token"`}},
 		{path: "/verifier", markers: []string{`class="skip-link"`, `id="main"`, `Verificador de comprobantes`, `<label for="payment_intent_id">`, `name="csrf_token"`}},
 		{path: "/onboarding", markers: []string{`class="skip-link"`, `id="main"`, `Onboarding`, `Paso 1: Tu negocio`, `name="csrf_token"`}},
 		{path: "/keys", markers: []string{`class="skip-link"`, `id="main"`, `Llaves API`, `<label for="name">`, `name="csrf_token"`}},
@@ -303,11 +303,11 @@ func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
 	intentsReq.Header.Set("Cookie", writeCookie)
 	intentsRec := httptest.NewRecorder()
 	handler.ServeHTTP(intentsRec, intentsReq)
-	if intentsRec.Code != http.StatusSeeOther {
+	if intentsRec.Code != http.StatusOK {
 		t.Fatalf("intents write status=%d body=%s", intentsRec.Code, intentsRec.Body.String())
 	}
-	if loc := intentsRec.Header().Get("Location"); loc != "/intents" {
-		t.Fatalf("intents write location=%q", loc)
+	if !strings.Contains(intentsRec.Body.String(), "Tu cobro está listo") {
+		t.Fatalf("intents write body missing result: %s", intentsRec.Body.String())
 	}
 
 	verifierForm := "csrf_token=" + writeCSRF + "&_csrf=" + writeCSRF + "&payment_intent_id=33333333-3333-4333-8333-333333333333&amount_cents=100001&payer_name=Test&transfer_at=2026-01-01T00:00:00Z"
@@ -319,7 +319,7 @@ func TestUIDashboardWriteActionsRequireIntentsWriteScope(t *testing.T) {
 	if verifierRec.Code != http.StatusOK {
 		t.Fatalf("verifier write status=%d body=%s", verifierRec.Code, verifierRec.Body.String())
 	}
-	if !strings.Contains(verifierRec.Body.String(), "verification complete") {
-		t.Fatalf("verifier write body missing success: %s", verifierRec.Body.String())
+	if !strings.Contains(verifierRec.Body.String(), "VERIFICADO") {
+		t.Fatalf("verifier write body missing result: %s", verifierRec.Body.String())
 	}
 }

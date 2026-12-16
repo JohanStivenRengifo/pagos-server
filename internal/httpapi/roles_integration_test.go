@@ -138,13 +138,13 @@ func TestDashboardHidesUnauthorizedControls(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec.Body.String()
 	}
-	if body := intents(domain.RoleViewer); strings.Contains(body, `id="base_amount_cents"`) || strings.Contains(body, "Revocar link") {
+	if body := intents(domain.RoleViewer); strings.Contains(body, `id="monto"`) || strings.Contains(body, "Revocar link") {
 		t.Errorf("viewer sees intent creation/revocation controls: %s", body)
 	}
-	if body := intents(domain.RoleCashier); !strings.Contains(body, `id="base_amount_cents"`) {
+	if body := intents(domain.RoleCashier); !strings.Contains(body, `id="monto"`) {
 		t.Errorf("cashier should see the intent creation form")
 	}
-	if body := intents(domain.RoleAdmin); !strings.Contains(body, `id="base_amount_cents"`) {
+	if body := intents(domain.RoleAdmin); !strings.Contains(body, `id="monto"`) {
 		t.Errorf("admin should see the intent creation form")
 	}
 

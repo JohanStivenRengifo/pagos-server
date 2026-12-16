@@ -12,11 +12,14 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"pagos/internal/domain"
+	"pagos/internal/receipt"
 	"pagos/internal/store"
 	"pagos/internal/ui"
 )
@@ -79,9 +82,55 @@ func (s *Server) intentsPage(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
-	intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
-	data := pageData{Title: "Intents", Session: &session, CSRFToken: session.CSRFToken, Intents: intents}
-	s.renderPage(w, "Intents", "intentsContent", data)
+	s.renderPage(w, "Cobros", "intentsContent", s.buildIntentsPageData(r, session, "", "", nil))
+}
+
+func (s *Server) buildIntentsPageData(r *http.Request, session ui.Session, errMsg, successMsg string, created *domain.PaymentIntent) pageData {
+	state := parseIntentState(r.URL.Query().Get("estado"))
+	intents, _ := s.store.ListPaymentIntentsByState(r.Context(), session.TenantID, state, 50, 0)
+	data := pageData{
+		Title: "Cobros", Session: &session, CSRFToken: session.CSRFToken,
+		IntentRows: buildIntentRows(intents, s.now()), IntentFilters: buildIntentFilters(state),
+		IntentState: state, NewIdempotencyKey: newIntentIdempotencyKey(),
+		Error: errMsg, Success: successMsg,
+	}
+	if created != nil {
+		data.CreatedIntent = created
+		if created.PublicToken != "" {
+			data.PublicURL = absoluteURL(r, "/p/"+created.PublicToken)
+		}
+		accounts, _ := s.store.ListTenantAccounts(r.Context(), session.TenantID)
+		data.ShareText = buildShareText(*created, primaryAccountKey(accounts), data.PublicURL)
+		data.WhatsAppURL = "https://wa.me/?text=" + url.QueryEscape(data.ShareText)
+	}
+	return data
+}
+
+func primaryAccountKey(accounts []domain.TenantAccount) string {
+	for _, account := range accounts {
+		if account.Verified && account.Key != "" {
+			return account.Key
+		}
+	}
+	for _, account := range accounts {
+		if account.Key != "" {
+			return account.Key
+		}
+	}
+	return ""
+}
+
+// intentAmountCents accepts the person-facing money field and the API-style
+// cents field so the UI form and existing clients keep working.
+func intentAmountCents(r *http.Request) int64 {
+	if raw := strings.TrimSpace(r.FormValue("base_amount_cents")); raw != "" {
+		amount, _ := strconv.ParseInt(raw, 10, 64)
+		return amount
+	}
+	if cents, ok := parseMoneyToCents(r.FormValue("monto")); ok {
+		return cents
+	}
+	return 0
 }
 
 func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
@@ -110,14 +159,13 @@ func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
 		_, err := s.store.RevokePublicPaymentLink(r.Context(), session.TenantID, intentID)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
-			s.renderPage(w, "Intents", "intentsContent", pageData{Title: "Intents", Session: &session, CSRFToken: session.CSRFToken, Intents: intents, Error: err.Error()})
+			s.renderPage(w, "Cobros", "intentsContent", s.buildIntentsPageData(r, session, err.Error(), "", nil))
 			return
 		}
 		http.Redirect(w, r, "/intents", http.StatusSeeOther)
 		return
 	}
-	base, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("base_amount_cents")), 10, 64)
+	base := intentAmountCents(r)
 	expires, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("expires_in_seconds")), 10, 64)
 	if expires == 0 {
 		expires = 3600
@@ -126,14 +174,36 @@ func (s *Server) intentsAction(w http.ResponseWriter, r *http.Request) {
 	if idempotency == "" {
 		idempotency = fmt.Sprintf("ui-%d", time.Now().UnixNano())
 	}
-	_, err := s.store.CreatePaymentIntent(r.Context(), session.TenantID, idempotency, base, time.Duration(expires)*time.Second)
+	intent, err := s.store.CreatePaymentIntentDetailed(r.Context(), domain.NewPaymentIntent{
+		TenantID: session.TenantID, IdempotencyKey: idempotency, BaseAmountCents: base,
+		TTL:     time.Duration(expires) * time.Second,
+		Concept: strings.TrimSpace(r.FormValue("concept")), CustomerName: strings.TrimSpace(r.FormValue("customer_name")),
+		CustomerPhone: strings.TrimSpace(r.FormValue("customer_phone")),
+	})
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		intents, _ := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
-		s.renderPage(w, "Intents", "intentsContent", pageData{Title: "Intents", Session: &session, CSRFToken: session.CSRFToken, Intents: intents, Error: err.Error()})
+		s.renderPage(w, "Cobros", "intentsContent", s.buildIntentsPageData(r, session, intentErrorMsg(err), "", nil))
 		return
 	}
-	http.Redirect(w, r, "/intents", http.StatusSeeOther)
+	s.renderPage(w, "Cobros", "intentsContent", s.buildIntentsPageData(r, session, "", "Cobro creado.", &intent))
+}
+
+func intentErrorMsg(err error) string {
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "invalid payment intent details"):
+		return "Revisa el monto, el concepto y el teléfono del cliente."
+	case strings.Contains(message, "base amount must be positive"):
+		return "El monto debe ser mayor que cero."
+	case errors.Is(err, store.ErrNoUniqueAmount):
+		return "No hay montos disponibles ahora. Intenta de nuevo en unos minutos."
+	case errors.Is(err, store.ErrIdempotencyConflict):
+		return "Ese cobro ya existe con otros datos. Crea uno nuevo."
+	case errors.Is(err, store.ErrTenantSuspended):
+		return "El negocio está suspendido. Contacta al administrador."
+	default:
+		return "No pudimos crear el cobro. Intenta de nuevo."
+	}
 }
 
 func (s *Server) intentsEvents(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +221,7 @@ func (s *Server) intentsEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	state := parseIntentState(r.URL.Query().Get("estado"))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -166,13 +237,18 @@ func (s *Server) intentsEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	lastPayload := ""
 	send := func() bool {
-		intents, err := s.store.ListPaymentIntents(r.Context(), session.TenantID, 50, 0)
+		intents, err := s.store.ListPaymentIntentsByState(r.Context(), session.TenantID, state, 50, 0)
 		if err != nil {
 			return false
 		}
+		payload, _ := json.Marshal(buildIntentRows(intents, s.now()))
+		if string(payload) == lastPayload {
+			return true
+		}
+		lastPayload = string(payload)
 		eventID++
-		payload, _ := json.Marshal(intents)
 		if _, err := fmt.Fprintf(w, "id: %d\nevent: intents\ndata: %s\n\n", eventID, payload); err != nil {
 			return false
 		}
@@ -222,9 +298,53 @@ func (s *Server) reviewPage(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
-	inbound, _ := s.store.ListInboundMessages(r.Context(), session.TenantID, "", 50, 0)
-	data := pageData{Title: "Review", Session: &session, CSRFToken: session.CSRFToken, Inbound: inbound}
-	s.renderPage(w, "Review", "reviewContent", data)
+	s.renderPage(w, "Revisión", "reviewContent", s.buildReviewPageData(r, session, "", ""))
+}
+
+func (s *Server) buildReviewPageData(r *http.Request, session ui.Session, errMsg, successMsg string) pageData {
+	ctx := r.Context()
+	items := make([]reviewItemView, 0)
+	seen := make(map[string]bool)
+	for _, status := range []string{"UNMATCHED", "REVIEW"} {
+		messages, _ := s.store.ListInboundMessages(ctx, session.TenantID, status, 50, 0)
+		for _, message := range messages {
+			if seen[message.ID] {
+				continue
+			}
+			seen[message.ID] = true
+			item := reviewItemView{
+				InboundMessage:    message,
+				ReasonLabel:       reviewReasonLabel(message.Reason),
+				StatusLabel:       inboundStatusLabel(message.Status),
+				SuggestedIntentID: suggestedIntentID(message.ReviewSuggestion),
+			}
+			if item.SuggestedIntentID != "" {
+				item.SuggestionLabel = "Puede corresponder al cobro " + item.SuggestedIntentID + ". Revisa el monto antes de conciliar."
+			} else {
+				item.SuggestionLabel = "Sin sugerencia automática. Revisa el monto y el pagador."
+			}
+			if message.AmountCents != nil {
+				item.AmountLabel = ui.FormatCOP(*message.AmountCents)
+			}
+			if message.MessageDate != nil {
+				item.DateLabel = ui.FormatBogota(*message.MessageDate)
+			} else {
+				item.DateLabel = ui.FormatBogota(message.ReceivedAt)
+			}
+			if item.SuggestedIntentID != "" {
+				rules, _ := s.store.LatestRiskRulesForIntent(ctx, session.TenantID, item.SuggestedIntentID)
+				for _, rule := range rules {
+					item.Rules = append(item.Rules, riskRuleViewFor(rule))
+				}
+			}
+			items = append(items, item)
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].ReceivedAt.After(items[j].ReceivedAt) })
+	return pageData{
+		Title: "Revisión", Session: &session, CSRFToken: session.CSRFToken,
+		ReviewItems: items, Error: errMsg, Success: successMsg,
+	}
 }
 
 func (s *Server) reviewAction(w http.ResponseWriter, r *http.Request) {
@@ -243,26 +363,33 @@ func (s *Server) reviewAction(w http.ResponseWriter, r *http.Request) {
 	if !s.checkCSRF(w, r, session) {
 		return
 	}
+	if !s.uiCan(session, domain.CapReviewReconcile) {
+		s.uiForbidden(w)
+		return
+	}
 	action := strings.TrimSpace(r.FormValue("action"))
 	if action == "" {
 		action = "reconcile"
 	}
 	switch action {
 	case "reconcile":
-		if !s.uiCan(session, domain.CapReviewReconcile) {
-			s.uiForbidden(w)
-			return
-		}
 		intentID := strings.TrimSpace(r.FormValue("intent_id"))
 		inboundID := strings.TrimSpace(r.FormValue("inbound_id"))
 		reason := strings.TrimSpace(r.FormValue("reason"))
 		if reason == "" {
-			reason = "manual review"
+			w.WriteHeader(http.StatusBadRequest)
+			s.renderPage(w, "Revisión", "reviewContent", s.buildReviewPageData(r, session, "El motivo es obligatorio para conciliar a mano.", ""))
+			return
 		}
-		_, err := s.store.ReconcilePaymentIntent(r.Context(), session.TenantID, intentID, inboundID, reason)
-		if err != nil {
-			inbound, _ := s.store.ListInboundMessages(r.Context(), session.TenantID, "", 50, 0)
-			s.renderPage(w, "Review", "reviewContent", pageData{Title: "Review", Session: &session, CSRFToken: session.CSRFToken, Inbound: inbound, Error: err.Error()})
+		if intentID == "" || inboundID == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			s.renderPage(w, "Revisión", "reviewContent", s.buildReviewPageData(r, session, "Elige el cobro y la transferencia a conciliar.", ""))
+			return
+		}
+		ctx := domain.WithAuditActor(r.Context(), domain.AuditActor{Type: "user", UserID: session.UserID, IP: requestIP(r)})
+		if _, err := s.store.ReconcilePaymentIntent(ctx, session.TenantID, intentID, inboundID, reason); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			s.renderPage(w, "Revisión", "reviewContent", s.buildReviewPageData(r, session, reconcileErrorMsg(err), ""))
 			return
 		}
 	default:
@@ -270,6 +397,25 @@ func (s *Server) reviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/review", http.StatusSeeOther)
+}
+
+func reconcileErrorMsg(err error) string {
+	switch {
+	case errors.Is(err, store.ErrPaymentIntentNotFound):
+		return "Ese cobro no existe."
+	case errors.Is(err, store.ErrInboundMessageNotFound):
+		return "Esa transferencia no existe."
+	case errors.Is(err, store.ErrPaymentIntentNotPending):
+		return "Ese cobro ya no está pendiente."
+	case errors.Is(err, store.ErrTransferNotReconcilable):
+		return "Esa transferencia no se puede conciliar: ya tiene un pago o no es una transferencia auténtica."
+	case errors.Is(err, store.ErrTenantSuspended):
+		return "El negocio está suspendido. Contacta al administrador."
+	case errors.Is(err, store.ErrInvalidInput):
+		return "Revisa el cobro, la transferencia y el motivo."
+	default:
+		return "No pudimos conciliar. Intenta de nuevo."
+	}
 }
 
 // --- Verifier ---
@@ -283,8 +429,16 @@ func (s *Server) verifierPage(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
-	data := pageData{Title: "Verifier", Session: &session, CSRFToken: session.CSRFToken}
-	s.renderPage(w, "Verifier", "verifierContent", data)
+	s.renderVerifier(w, r, session, "", nil)
+}
+
+func (s *Server) renderVerifier(w http.ResponseWriter, r *http.Request, session ui.Session, errMsg string, result *domain.VerificationResult) {
+	data := pageData{Title: "Verificador", Session: &session, CSRFToken: session.CSRFToken, Error: errMsg}
+	if result != nil {
+		view := verificationViewFor(*result)
+		data.VerificationView = &view
+	}
+	s.renderPage(w, "Verificador", "verifierContent", data)
 }
 
 func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +451,14 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.parseFormOr400(w, r) {
+	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if err := r.ParseMultipartForm(5 << 20); err != nil {
+			s.renderVerifier(w, r, session, "No pudimos leer el comprobante. Intenta de nuevo.", nil)
+			return
+		}
+	} else if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if !s.checkCSRF(w, r, session) {
@@ -307,22 +468,59 @@ func (s *Server) verifierAction(w http.ResponseWriter, r *http.Request) {
 		s.uiForbidden(w)
 		return
 	}
+
 	amount, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("amount_cents")), 10, 64)
-	transferAt, _ := time.Parse(time.RFC3339, strings.TrimSpace(r.FormValue("transfer_at")))
+	if amount <= 0 {
+		if cents, ok := parseMoneyToCents(r.FormValue("amount")); ok {
+			amount = cents
+		}
+	}
+	transferAt := parseTransferAt(r.FormValue("transfer_at"))
 	req := domain.VerificationRequest{
 		PaymentIntentID: strings.TrimSpace(r.FormValue("payment_intent_id")),
 		AmountCents:     amount,
 		PayerName:       strings.TrimSpace(r.FormValue("payer_name")),
 		TransferAt:      transferAt,
 	}
+	if file, _, ferr := r.FormFile("receipt"); ferr == nil {
+		defer file.Close()
+		raw, readErr := io.ReadAll(io.LimitReader(file, 5<<20+1))
+		if readErr != nil {
+			s.renderVerifier(w, r, session, "No pudimos leer el comprobante.", nil)
+			return
+		}
+		if len(raw) > 5<<20 {
+			s.renderVerifier(w, r, session, "El comprobante debe pesar máximo 5 MB.", nil)
+			return
+		}
+		hashes, hashErr := receipt.HashReceipt(raw)
+		if hashErr != nil {
+			s.renderVerifier(w, r, session, "El comprobante debe ser una imagen PNG, JPEG o GIF válida.", nil)
+			return
+		}
+		req.Receipt = &hashes
+	}
 	policy := domain.VerificationPolicy{TransferWindow: s.verificationWindow, ReceiptDistanceThreshold: defaultReceiptDistanceThreshold}
 	result, err := s.store.CreateVerification(r.Context(), session.TenantID, req, policy)
 	if err != nil {
-		s.renderPage(w, "Verifier", "verifierContent", pageData{Title: "Verifier", Session: &session, CSRFToken: session.CSRFToken, Error: err.Error()})
+		s.renderVerifier(w, r, session, verificationErrorMsg(err), nil)
 		return
 	}
 	res := result
-	s.renderPage(w, "Verifier", "verifierContent", pageData{Title: "Verifier", Session: &session, CSRFToken: session.CSRFToken, Success: "verification complete", VerificationResult: &res})
+	s.renderVerifier(w, r, session, "", &res)
+}
+
+func verificationErrorMsg(err error) string {
+	switch {
+	case errors.Is(err, store.ErrPaymentIntentNotFound):
+		return "Ese cobro no existe. Revisa el ID."
+	case errors.Is(err, store.ErrTenantSuspended):
+		return "El negocio está suspendido. Contacta al administrador."
+	case errors.Is(err, store.ErrInvalidInput):
+		return "Revisa el monto, la hora de la transferencia y el nombre de quien pagó."
+	default:
+		return "No pudimos revisar el pago. Intenta de nuevo."
+	}
 }
 
 // --- Onboarding ---
@@ -1004,8 +1202,23 @@ func (s *Server) publicPaymentPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := publicPaymentStatus(pp, s.now())
-	data := pageData{Title: "Payment", PublicPayment: &pp, Token: token, Status: status}
-	s.renderPage(w, "Payment", "publicPaymentContent", data)
+	data := pageData{
+		Title: "Pago", PublicPayment: &pp, Token: token, Status: status,
+		StatusLabel: publicStatusLabel(status), NoIndex: true,
+	}
+	if pp.Intent.TenantID != "" {
+		if tenant, ok, _ := s.store.TenantByID(r.Context(), pp.Intent.TenantID); ok {
+			data.BusinessName = strings.TrimSpace(tenant.BusinessName)
+		}
+		if branding, ok, _ := s.store.TenantBranding(r.Context(), pp.Intent.TenantID); ok {
+			data.BusinessLogoURI = logoDataURI(branding)
+		}
+		if concept, conceptErr := s.store.PaymentIntentConcept(r.Context(), pp.Intent.TenantID, pp.Intent.ID); conceptErr == nil {
+			data.Concept = concept
+		}
+	}
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	s.renderPage(w, "Pago", "publicPaymentContent", data)
 }
 
 func (s *Server) publicPaymentEvents(w http.ResponseWriter, r *http.Request) {

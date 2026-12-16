@@ -170,6 +170,9 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.memberships TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := admin.Exec(ctx, `GRANT DELETE ON `+quotedSchema+`.tenant_branding TO `+quotedRuntime); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, `GRANT SELECT, INSERT ON `+quotedSchema+`.audit_log TO `+quotedRuntime); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +217,21 @@ func TestProductionStartupMigratesWithOwnerAndServesWithRestrictedRuntime(t *tes
 	})
 	if err != nil {
 		t.Fatalf("runtime DML with non-owner role: %v", err)
+	}
+	// Onboarding saves without a logo DELETE the branding row and touch the
+	// wizard, so the runtime role must be able to run that path.
+	if _, err := admin.Exec(ctx, `INSERT INTO `+quotedSchema+`.tenant_branding (tenant_id, logo_content_type, logo_data) VALUES ($1, 'image/png', $2)`, tenant.ID, []byte{1, 2, 3}); err != nil {
+		t.Fatalf("seed branding: %v", err)
+	}
+	if _, err := repo.SaveOnboardingBusiness(ctx, tenant.ID, "Runtime Business", domain.DocumentTypeNIT, "900123456", "", nil); err != nil {
+		t.Fatalf("runtime onboarding business without logo: %v", err)
+	}
+	var brandingCount, wizardStep int
+	if err := admin.QueryRow(ctx, `SELECT count(*) FROM `+quotedSchema+`.tenant_branding WHERE tenant_id=$1`, tenant.ID).Scan(&brandingCount); err != nil || brandingCount != 0 {
+		t.Fatalf("branding rows after save without logo = %d, error:%v", brandingCount, err)
+	}
+	if err := admin.QueryRow(ctx, `SELECT current_step FROM `+quotedSchema+`.onboarding_wizard WHERE tenant_id=$1`, tenant.ID).Scan(&wizardStep); err != nil || wizardStep < 2 {
+		t.Fatalf("wizard step after business save = %d, error:%v", wizardStep, err)
 	}
 	if _, err := repo.GetRiskPolicy(ctx, tenant.ID); err != nil {
 		t.Fatalf("runtime risk policy read: %v", err)

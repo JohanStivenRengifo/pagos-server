@@ -1,39 +1,44 @@
 {{define "reviewContent"}}
-<section class="card">
-  <h1>Revisión y transferencias sin conciliar</h1>
+<section class="card" aria-labelledby="review-title">
+  <h1 id="review-title">Revisar transferencias</h1>
+  <p class="muted">Transferencias sin conciliar o en revisión. Solo administradores y dueños pueden conciliar a mano.</p>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .Success}}<p class="success" role="status">{{.Success}}</p>{{end}}
-  <form method="post" action="/review">
-    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <input type="hidden" name="action" value="reconcile">
-    <div class="field">
-      <label for="intent_id">ID de intención de pago</label>
-      <input id="intent_id" name="intent_id" type="text" required>
-    </div>
-    <div class="field">
-      <label for="inbound_id">ID de mensaje entrante</label>
-      <input id="inbound_id" name="inbound_id" type="text" required>
-    </div>
-    <div class="field">
-      <label for="reason">Motivo</label>
-      <input id="reason" name="reason" type="text" value="revisión manual">
-    </div>
-    <button type="submit">Conciliar manualmente</button>
-  </form>
-  <table>
-    <thead><tr><th>ID</th><th>Estado</th><th>Monto</th><th>Pagador</th><th>Sugerencia</th></tr></thead>
-    <tbody>
-    {{range .Inbound}}
-      <tr>
-        <td>{{.ID}}</td>
-        <td>{{.Status}}</td>
-        <td>{{if .AmountCents}}{{.AmountCents}}{{end}}</td>
-        <td>{{.PayerName}}</td>
-        <td>{{.ReviewSuggestion}}</td>
-      </tr>
+
+  {{range .ReviewItems}}
+  <article class="transfer-card" aria-labelledby="transfer-{{.ID}}">
+    <h2 id="transfer-{{.ID}}">
+      {{if .AmountLabel}}{{.AmountLabel}}{{else}}Monto sin dato{{end}}
+      · {{if .PayerName}}{{.PayerName}}{{else}}Pagador sin dato{{end}}
+    </h2>
+    <p class="muted">Hora de la transferencia: {{.DateLabel}} · {{.StatusLabel}}</p>
+    {{if .ReasonLabel}}<p>{{.ReasonLabel}}</p>{{end}}
+    {{if .SuggestionLabel}}<p class="hint">Sugerencia: {{.SuggestionLabel}}</p>{{end}}
+    {{if .Rules}}
+    <p>Reglas de riesgo que se dispararon:</p>
+    <ul class="review-rules">
+      {{range .Rules}}<li><strong>{{.RuleID}}</strong> ({{.Weight}}): {{.Explanation}}</li>{{end}}
+    </ul>
     {{end}}
-    </tbody>
-  </table>
+    <form method="post" action="/review">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+      <input type="hidden" name="action" value="reconcile">
+      <input type="hidden" name="inbound_id" value="{{.ID}}">
+      <div class="field">
+        <label for="intent-{{.ID}}">Cobro a conciliar</label>
+        <input id="intent-{{.ID}}" name="intent_id" type="text" required value="{{.SuggestedIntentID}}">
+        {{if .SuggestedIntentID}}<p class="hint">Sugerencia: {{.SuggestedIntentID}}</p>{{end}}
+      </div>
+      <div class="field">
+        <label for="reason-{{.ID}}">Motivo (obligatorio)</label>
+        <input id="reason-{{.ID}}" name="reason" type="text" maxlength="500" required placeholder="Ej: el cliente transfirió el monto exacto">
+      </div>
+      <button type="submit">Conciliar esta transferencia</button>
+    </form>
+  </article>
+  {{else}}
+  <p class="muted">No hay transferencias pendientes de revisión.</p>
+  {{end}}
 </section>
 {{end}}

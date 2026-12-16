@@ -39,7 +39,7 @@ func TestPublicPaymentPageUnauthenticatedAndAccessible(t *testing.T) {
 		`href="#main"`,
 		`id="main"`,
 		`tabindex="-1"`,
-		`No envíes pantallazos; el pago se confirma solo.`,
+		`No envíes pantallazo, el pago se confirma solo.`,
 		`role="status"`,
 		`$1.000,01`,
 		`BANCOLOMBIA`,

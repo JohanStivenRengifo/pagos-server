@@ -20,13 +20,13 @@
   }
   function render() {
     var st = card.getAttribute('data-status') || 'waiting';
-    if (st === 'paid') { statusEl.textContent = 'Pago confirmado'; return false; }
+    if (st === 'paid') { statusEl.textContent = '¡Pago confirmado!'; return false; }
     if (st === 'expired') { statusEl.textContent = 'Este cobro venció; pide uno nuevo al negocio'; return false; }
     if (st === 'verifying') { statusEl.textContent = 'Si ya transferiste, estamos verificando; no vuelvas a pagar'; return true; }
     var now = new Date();
     var untilExpires = expiresAt - now;
     if (untilExpires > 0) {
-      statusEl.innerHTML = 'Transfiere antes de las <time id="expires-message" datetime="' + card.getAttribute('data-expires-at') + '">' + fmtTime(expiresAt) + '</time> (quedan ' + fmtRemaining(untilExpires) + ')';
+      statusEl.textContent = 'Esperando tu pago. Transfiere antes de las ' + fmtTime(expiresAt) + ' (quedan ' + fmtRemaining(untilExpires) + ')';
       return true;
     }
     var untilGrace = graceUntil - now;

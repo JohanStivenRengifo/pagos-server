@@ -4,6 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if .NoIndex}}<meta name="robots" content="noindex, nofollow">{{end}}
   <title>{{.Title}} - Pagos</title>
   <link rel="stylesheet" href="/static/app.css">
   {{block "head" .}}{{end}}

@@ -40,8 +40,11 @@ type updateMailPolicyRequest struct {
 }
 
 type createPaymentIntentRequest struct {
-	BaseAmountCents  int64 `json:"base_amount_cents"`
-	ExpiresInSeconds int64 `json:"expires_in_seconds"`
+	BaseAmountCents  int64  `json:"base_amount_cents"`
+	ExpiresInSeconds int64  `json:"expires_in_seconds"`
+	Concept          string `json:"concept"`
+	CustomerName     string `json:"customer_name"`
+	CustomerPhone    string `json:"customer_phone"`
 }
 
 type tenantResponse struct {
@@ -71,6 +74,9 @@ type paymentIntentResponse struct {
 	MatchedMessageID    string     `json:"matched_message_id,omitempty"`
 	ReviewRequired      bool       `json:"review_required"`
 	ReviewReason        string     `json:"review_reason,omitempty"`
+	Concept             string     `json:"concept,omitempty"`
+	CustomerName        string     `json:"customer_name,omitempty"`
+	CustomerPhone       string     `json:"customer_phone,omitempty"`
 	PublicToken         string     `json:"public_token,omitempty"`
 	PublicURL           string     `json:"public_url,omitempty"`
 	PaymentURL          string     `json:"payment_url,omitempty"`
@@ -254,7 +260,18 @@ func (s *Server) createPaymentIntent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid amount or expiry")
 		return
 	}
-	intent, err := s.store.CreatePaymentIntent(r.Context(), tenantID, idempotencyKey, input.BaseAmountCents, time.Duration(input.ExpiresInSeconds)*time.Second)
+	input.Concept = strings.TrimSpace(input.Concept)
+	input.CustomerName = strings.TrimSpace(input.CustomerName)
+	input.CustomerPhone = strings.TrimSpace(input.CustomerPhone)
+	if len(input.Concept) > 200 || len(input.CustomerName) > 120 || !domain.ValidCustomerPhone(input.CustomerPhone) {
+		writeError(w, http.StatusBadRequest, "invalid concept or customer details")
+		return
+	}
+	intent, err := s.store.CreatePaymentIntentDetailed(r.Context(), domain.NewPaymentIntent{
+		TenantID: tenantID, IdempotencyKey: idempotencyKey, BaseAmountCents: input.BaseAmountCents,
+		TTL:     time.Duration(input.ExpiresInSeconds) * time.Second,
+		Concept: input.Concept, CustomerName: input.CustomerName, CustomerPhone: input.CustomerPhone,
+	})
 	if errors.Is(err, store.ErrNoUniqueAmount) || errors.Is(err, store.ErrIdempotencyConflict) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -489,6 +506,9 @@ func paymentIntentDTO(intent domain.PaymentIntent) paymentIntentResponse {
 		MatchedMessageID:    intent.MatchedMessageID,
 		ReviewRequired:      intent.ReviewRequired,
 		ReviewReason:        intent.ReviewReason,
+		Concept:             intent.Concept,
+		CustomerName:        intent.CustomerName,
+		CustomerPhone:       intent.CustomerPhone,
 	}
 	if intent.PublicToken != "" {
 		dto.PublicToken = intent.PublicToken
