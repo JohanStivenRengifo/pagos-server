@@ -8,7 +8,7 @@ Este documento resume lo que ya quedó configurado en el repo y lo que falta por
 - Repo GitHub público: `https://github.com/JohanStivenRengifo/pagos-server`
 - Rama por defecto: `main`.
 - Protección de `main`: PR + 1 aprobación + checks `test (go 1.27.5)` y `race` obligatorios. Admins sujetos a las mismas reglas.
-- CI/CD: `.github/workflows/ci.yml` con jobs `test` y `race` (Go 1.27.5, Postgres 16, rol runtime sin privilegios).
+- CI/CD: `.github/workflows/ci.yml` con jobs `test` y `race` (Go 1.27.5, Postgres 18, rol runtime sin privilegios).
 - Tag `v0.4.0` publicado.
 
 ## Secrets de GitHub (ya creados)
@@ -17,9 +17,9 @@ Este documento resume lo que ya quedó configurado en el repo y lo que falta por
 
 ## Lo que tienes que hacer tú
 
-### 1. Base de datos PostgreSQL 16 (producción)
+### 1. Base de datos PostgreSQL 18 (producción)
 
-1. Crea un Postgres 16 (Coolify, Railway, Neon, Supabase o tu VPS).
+1. Crea un Postgres 18 (Coolify, Railway, Neon, Supabase o tu VPS).
 2. Crea los roles siguiendo `docs/runbooks/phase-1-operations.md`:
    - `pagos_migration_owner` (propietario del esquema, NOSUPERUSER NOBYPASSRLS).
    - `pagos_runtime` (DML, NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT, sin tablas propias).
