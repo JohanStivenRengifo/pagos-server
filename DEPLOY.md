@@ -82,3 +82,16 @@ Este documento resume lo que ya quedó configurado en el repo y lo que falta por
 - `RAW_MAIL_KEY` y `PUBLIC_TOKEN_KEY` deben tener exactamente 32 bytes; rotación documentada en runbook.
 - El rol runtime (`pagos_runtime`) debe ser NOSUPERUSER NOBYPASSRLS; el servidor lo valida al arrancar.
 - La red de señales de fraude sigue apagada (`fraud_signal_network_config.enabled=false`) hasta revisión legal.
+## Opción Fly.io
+
+El repo trae `Dockerfile`, `fly.toml` y `.github/workflows/fly-deploy.yml`.
+
+1. `fly auth login` (o `fly auth signup`) en tu computador.
+2. `fly launch --no-deploy --copy-config --org johan-stiven-rengifo` (usa el `fly.toml` del repo; cambia `app` si el nombre está tomado).
+3. Base de datos: Postgres 18 con los roles `pagos_migration_owner` y `pagos_runtime` (sección 1). En Fly: `fly mpg create --plan developer --name pagos-db --region iad --org johan-stiven-rengifo`, o usa un Postgres que ya tengas con SSL.
+4. Secretos: `fly secrets set DATABASE_URL=... MIGRATION_DATABASE_URL=... ADMIN_TOKEN=... RAW_MAIL_KEY=... RAW_MAIL_KEY_VERSION=... PUBLIC_TOKEN_KEY=... PANEL_BASE_URL=https://pagos-server.fly.dev` y los de SMTP/Telegram.
+5. SMTP entrante en el puerto 25: `fly ips allocate-v4` (IPv4 dedicada, con costo) y apunta el MX a esa IP.
+6. `fly deploy --ha=false` (una sola máquina). Para desplegar desde GitHub: `fly tokens create deploy -a pagos-server`, guárdalo como secret `FLY_API_TOKEN` y corre el workflow `fly-deploy`.
+7. Verifica: `curl https://pagos-server.fly.dev/v1/health`.
+
+Sin tarjeta registrada en Fly.io, las máquinas se detienen a los 5 minutos de arrancar.
