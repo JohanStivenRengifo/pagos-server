@@ -423,7 +423,7 @@ La matriz de [docs/roles.md](../roles.md) es la fuente única; cada pantalla y a
 
 ## Verificación
 
-Requisitos: Go 1.26+, PostgreSQL 14+ y una base de pruebas vacía y dedicada. Las
+Requisitos: Go 1.26+, PostgreSQL 18+ y una base de pruebas vacía y dedicada. Las
 pruebas crean y eliminan esquemas; nunca las apuntes a producción. `govulncheck`
 debe estar instalado en el `PATH`.
 

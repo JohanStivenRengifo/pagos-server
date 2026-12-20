@@ -20,7 +20,7 @@ Servicio Go que recibe alertas de Bancolombia reenviadas por Gmail, autentica el
 ## Requisitos
 
 - Go 1.26 o superior.
-- PostgreSQL 14 o superior.
+- PostgreSQL 18 o superior.
 - En producción: dominio/MX propio, puerto 25 accesible, PTR y salida DNS UDP/TCP 53.
 
 ## Configuración
