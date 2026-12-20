@@ -1,0 +1,142 @@
+name: ci
+
+on:
+  push:
+    branches: [main, feat/producto-web]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pagos
+          POSTGRES_PASSWORD: pagos_test_only
+          POSTGRES_DB: pagos_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U pagos -d pagos_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    strategy:
+      matrix:
+        go-version: ['1.27.5']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+
+      - name: Install toolchain
+        run: go version && go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Create runtime DB role
+        env:
+          PGPASSWORD: pagos_test_only
+        run: |
+          psql -h 127.0.0.1 -p 55432 -U pagos -d pagos_test -v ON_ERROR_STOP=1 -c "
+          DO \$\$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='pagos_runtime') THEN
+              CREATE ROLE pagos_runtime LOGIN PASSWORD 'pagos_test_only'
+                NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT;
+            ELSE
+              ALTER ROLE pagos_runtime WITH PASSWORD 'pagos_test_only';
+            END IF;
+          END \$\$;
+          GRANT USAGE ON SCHEMA public TO pagos_runtime;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO pagos_runtime;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO pagos_runtime;
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT EXECUTE ON FUNCTIONS TO pagos_runtime;
+          "
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        env:
+          TEST_DATABASE_URL: postgres://pagos:pagos_test_only@127.0.0.1:55432/pagos_test?sslmode=disable
+        run: go test -count=1 ./...
+
+      - name: Vulnerability check
+        env:
+          TEST_DATABASE_URL: postgres://pagos:pagos_test_only@127.0.0.1:55432/pagos_test?sslmode=disable
+        run: govulncheck ./...
+
+  race:
+    name: race
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pagos
+          POSTGRES_PASSWORD: pagos_test_only
+          POSTGRES_DB: pagos_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U pagos -d pagos_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+
+      - name: Create runtime DB role
+        env:
+          PGPASSWORD: pagos_test_only
+        run: |
+          psql -h 127.0.0.1 -p 55432 -U pagos -d pagos_test -v ON_ERROR_STOP=1 -c "
+          DO \$\$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='pagos_runtime') THEN
+              CREATE ROLE pagos_runtime LOGIN PASSWORD 'pagos_test_only'
+                NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOINHERIT;
+            ELSE
+              ALTER ROLE pagos_runtime WITH PASSWORD 'pagos_test_only';
+            END IF;
+          END \$\$;
+          GRANT USAGE ON SCHEMA public TO pagos_runtime;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO pagos_runtime;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO pagos_runtime;
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO pagos_runtime;
+          ALTER DEFAULT PRIVILEGES FOR ROLE pagos IN SCHEMA public
+            GRANT EXECUTE ON FUNCTIONS TO pagos_runtime;
+          "
+
+      - name: Test (race)
+        env:
+          TEST_DATABASE_URL: postgres://pagos:pagos_test_only@127.0.0.1:55432/pagos_test?sslmode=disable
+        run: go test -race -count=1 ./...
